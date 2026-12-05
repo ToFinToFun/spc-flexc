@@ -252,13 +252,21 @@ class DoorState:
     dps_normally_open: bool | None = None
     drs_normally_open: bool | None = None
     drs_ignored: bool | None = None
+    # Door position from the last live 3010/3011 event. Used only until the
+    # contact type is read; it never changes DPS_INPUT, which stays the
+    # panel's reply. Cleared after a reconnect (events may have been missed).
+    door_open_event: bool | None = None
 
     @property
     def door_is_open(self) -> bool | None:
-        """Whether the door is open, from DPS_INPUT and the contact type."""
-        if self.dps_input is None:
-            return None
-        return (self.dps_input != 0) != bool(self.dps_normally_open)
+        """Whether the door is open, from DPS_INPUT and the contact type.
+
+        Without the contact type, DPS_INPUT says nothing about the door, so
+        only a 3010/3011 event gives the position.
+        """
+        if self.dps_normally_open is None or self.dps_input is None:
+            return self.door_open_event
+        return (self.dps_input != 0) != self.dps_normally_open
 
     @property
     def exit_button_pressed(self) -> bool | None:

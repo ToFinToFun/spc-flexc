@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from custom_components.spc_flexc import zone_control_coordinator
 from custom_components.spc_flexc.binary_sensor import (
     SpcDoorEntryGrantedSensor,
     SpcDoorOpenSensor,
@@ -152,27 +153,65 @@ def test_repeated_entry_granted_restarts_timer() -> None:
     first_cancel.assert_called_once_with()
 
 
-@pytest.mark.parametrize(
-    ("event_id", "field", "value"),
-    [
-        ("3010", "dps_input", 1),
-        ("3011", "dps_input", 0),
-        ("3007", "mode", 0),
-        ("3008", "mode", 1),
-        ("3009", "mode", 2),
-    ],
-)
-def test_door_events_update_position_and_mode(event_id, field, value) -> None:
+@pytest.mark.parametrize(("event_id", "is_open"), [("3010", True), ("3011", False)])
+def test_open_close_events_never_write_panel_values(event_id, is_open) -> None:
     door = DoorState(door_id=3, dps_input=None, mode=None)
     coordinator = _coordinator(door)
     assert SpcFlexCZoneControlCoordinator._apply_door_event(
         coordinator, {"EV_ID": event_id, "DOOR_ID": "3"}
     )
-    assert getattr(door, field) == value
+    # Without the contact type, only the event gives the position.
+    assert door.door_is_open is is_open
+    assert door.door_open_event is is_open
+    assert door.dps_input is None
     # The same event again changes nothing.
     assert not SpcFlexCZoneControlCoordinator._apply_door_event(
         coordinator, {"EV_ID": event_id, "DOOR_ID": "3"}
     )
+
+
+@pytest.mark.parametrize("event_id", ["3007", "3008", "3009"])
+def test_mode_events_leave_mode_to_polling(event_id) -> None:
+    door = DoorState(door_id=3, mode=1)
+    coordinator = _coordinator(door)
+    assert not SpcFlexCZoneControlCoordinator._apply_door_event(
+        coordinator, {"EV_ID": event_id, "DOOR_ID": "3"}
+    )
+    assert door.mode == 1
+
+
+def test_contact_type_wins_over_event_once_read() -> None:
+    door = DoorState(door_id=3, dps_input=0, dps_normally_open=False)
+    coordinator = _coordinator(door)
+    assert door.door_is_open is False
+    # The polled contact is the truth once its type is known.
+    assert not SpcFlexCZoneControlCoordinator._apply_door_event(
+        coordinator, {"EV_ID": "3010", "DOOR_ID": "3"}
+    )
+    assert door.dps_input == 0
+    assert door.door_is_open is False
+
+
+def test_unknown_contact_type_gives_no_position() -> None:
+    assert DoorState(door_id=3, dps_input=1).door_is_open is None
+    assert DoorState(door_id=3, dps_input=1, dps_normally_open=False).door_is_open
+    assert (
+        DoorState(door_id=3, dps_input=1, dps_normally_open=True).door_is_open is False
+    )
+
+
+def test_same_reply_with_different_shown_position_is_a_change() -> None:
+    raw = {"DOOR_ID": "3", "DPS_INPUT": "0", "DRS_INPUT": "0", "MODE": "0"}
+    previous = door_state_from_status(raw)
+    previous.door_open_event = True
+    door = door_state_from_status(raw, previous)
+    # Polling keeps the event position and the same reply: no change.
+    assert door.door_open_event is True
+    assert not zone_control_coordinator._door_changed(previous, door)
+    # After a reconnect the event position is dropped: the same reply now
+    # shows a different position and must still be published.
+    door.door_open_event = None
+    assert zone_control_coordinator._door_changed(previous, door)
 
 
 def test_door_event_for_unknown_door_is_ignored() -> None:
@@ -260,7 +299,7 @@ def test_entry_granted_sensor() -> None:
 
 
 def test_door_open_sensor() -> None:
-    door = DoorState(door_id=3)
+    door = DoorState(door_id=3, dps_normally_open=False)
     sensor = SpcDoorOpenSensor(_entity_coordinator(door), 3)
     assert sensor.is_on is None
     door.dps_input = 1

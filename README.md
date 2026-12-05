@@ -160,8 +160,9 @@ choice always wins. The idea is from Henrik Ekblad's
   The door's mode (Normal, Unlocked, Blocked) and its position (open/closed) are kept
   apart: Unlocked does not mean open
 - Persistent door-mode verification and bounded timeout recovery
-- Door contact binary sensor (open/closed) from the door position input (DPS), updated
-  at once by door events
+- Door contact binary sensor (open/closed) from the door position input (DPS) and its
+  contact type. Events 3010/3011 give the position only until the contact type is read,
+  and never change the panel's own values (`dps_input`, `raw_mode`)
 - **Entry granted** binary sensor per door: on while the lock relay is
   energised after Entry Granted (event 3000), for the door's `GRANTED_TIME`
 - Door buttons are unavailable when the panel reports the action as not allowed

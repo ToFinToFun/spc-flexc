@@ -8,6 +8,24 @@ This repository starts from
 v1.1.5-beta.17. For the history before that, see the
 [upstream changelog](https://github.com/minimicro34/ha-spc-flexc/blob/main/CHANGELOG.md).
 
+## [2.0.0-beta.11] - 2026-12-05
+
+The same door fix as offered upstream in minimicro34/ha-spc-flexc#35 after
+review.
+
+### Fixed
+
+- Door events no longer overwrite what the panel reported. Events 3010/3011
+  (door opened/closed) wrote `dps_input`, and events 3007-3009 wrote the door
+  mode, so the attributes showed a value the panel never sent, and the next
+  poll could leave the door sensor showing it when the panel's reply had not
+  changed. The mode now comes from the 1 s polling only.
+- The door contact is no longer assumed to be normally closed: until the
+  contact type is read from the door configuration, the door sensor follows
+  events 3010/3011 only. That position is dropped after a reconnect.
+- Polling and reconnect publish a change when the shown door position
+  changes, not only when the panel's reply does.
+
 ## [2.0.0-beta.10] - 2026-11-28
 
 The same changes to `spc_flexc.get_log` as offered upstream in

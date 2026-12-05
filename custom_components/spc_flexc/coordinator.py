@@ -411,6 +411,7 @@ def door_state_from_status(
         dps_normally_open=None if previous is None else previous.dps_normally_open,
         drs_normally_open=None if previous is None else previous.drs_normally_open,
         drs_ignored=None if previous is None else previous.drs_ignored,
+        door_open_event=None if previous is None else previous.door_open_event,
         entry_granted_at=None if previous is None else previous.entry_granted_at,
         entry_granted_until=None if previous is None else previous.entry_granted_until,
     )

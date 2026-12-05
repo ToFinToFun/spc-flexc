@@ -53,8 +53,6 @@ ZONE_CONTROL_VERIFY_DELAY = 0.25
 # seen on the reference panel.
 ENTRY_GRANTED_FALLBACK_SECONDS = 3
 EV_ENTRY_GRANTED = 3000
-# Door events that state the door mode or door position directly.
-DOOR_EVENT_MODES = {3007: 0, 3008: 1, 3009: 2}
 # Events that unlock the door: entry granted, exit granted, exit button.
 DOOR_EVENT_UNLOCK = {
     3000: "granted",
@@ -63,7 +61,9 @@ DOOR_EVENT_UNLOCK = {
     3012: "exit_button",
 }
 # Events 3010/3011: the door opened / closed (the door, not the contact).
-DOOR_EVENT_DPS = {3010: 1, 3011: 0}
+# The door mode (3007-3009) is left to the 1 s polling: events never change
+# a value that DOOR_STATUS reports.
+DOOR_EVENT_OPEN = {3010: True, 3011: False}
 # GET_DOOR_CONFIG ATTRIB bits (FLEXC_PROTOCOL.md, Door ATTRIB bits).
 DOOR_ATTRIB_DPS_NO = 0x00000800
 DOOR_ATTRIB_DRS_NO = 0x00001000
@@ -247,15 +247,10 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
         if event_id == EV_ENTRY_GRANTED:
             self._start_entry_granted(door)
             return True
-        if event_id in DOOR_EVENT_MODES and door.mode != DOOR_EVENT_MODES[event_id]:
-            door.mode = DOOR_EVENT_MODES[event_id]
-            return True
-        if event_id in DOOR_EVENT_DPS:
-            # Store the contact state that means this, as DOOR_STATUS reports.
-            contact = DOOR_EVENT_DPS[event_id] ^ int(bool(door.dps_normally_open))
-            if door.dps_input != contact:
-                door.dps_input = contact
-                return True
+        if event_id in DOOR_EVENT_OPEN:
+            was_open = door.door_is_open
+            door.door_open_event = DOOR_EVENT_OPEN[event_id]
+            return door.door_is_open != was_open
         return False
 
     def _start_entry_granted(self, door: DoorState) -> None:
@@ -371,7 +366,7 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
             ):
                 # Seen by polling: an opening whose event was missed.
                 self.note_door_opened(door.door_id, datetime.now(UTC))
-            if previous is None or previous.raw != door.raw:
+            if _door_changed(previous, door):
                 changed = True
             self.state.doors[door.door_id] = door
         return changed
@@ -396,7 +391,9 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
             previous = self.state.doors.get(door_id)
             previous_mode = None if previous is None else previous.mode
             door = door_state_from_status(raw_door, previous, self.state.areas)
-            if previous is None or previous.raw != door.raw:
+            # Events may have been missed while disconnected.
+            door.door_open_event = None
+            if _door_changed(previous, door):
                 _LOGGER.info(
                     "Door %d reconciliation changed state after reconnect: "
                     "MODE=%s -> %s",
@@ -793,3 +790,16 @@ def _bool_or_none(value: object) -> bool | None:
     if text == "1":
         return True
     return None
+
+
+def _door_changed(previous: DoorState | None, door: DoorState) -> bool:
+    """Whether a new door reply changes the reply or what is shown.
+
+    A reply equal to the old one can still change the shown position when a
+    live event had set it.
+    """
+    return (
+        previous is None
+        or previous.raw != door.raw
+        or previous.door_is_open != door.door_is_open
+    )
