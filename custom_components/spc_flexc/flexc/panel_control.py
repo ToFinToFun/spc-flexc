@@ -81,6 +81,31 @@ def build_save_config_command(username: str, password: str) -> str:
     return _build_command_envelope("<CMD_SAVE_CONFIG />", username, password)
 
 
+def build_config_headers_command(username: str, password: str) -> str:
+    """Build CMD_READ_CONFIG_HEADERS (a read, no attributes)."""
+    return _build_command_envelope("<CMD_READ_CONFIG_HEADERS />", username, password)
+
+
+def parse_config_headers(response: str) -> tuple[str | None, str | None]:
+    """Return (TIME_SYSCFG, TIME_USERS) from READ_CONFIG_HEADERS.
+
+    Checked on an SPC4300, 3.14.1 (2026-12-06): each is the panel's local
+    time, in seconds since 1 January 2000, of the last save of that part of
+    the configuration (``CRC_SYSCFG`` / ``CRC_USERS`` change with it). An
+    edit that is not saved yet does not move them, and SAVE_CONFIG with
+    nothing to save leaves them as they are.
+    """
+    root = _parse_reply_root(response)
+    reply = root.find("REPLY_READ_CONFIG_HEADERS")
+    if reply is None:
+        raise FlexMLError("REPLY_READ_CONFIG_HEADERS not found")
+    _validate_reply(reply, "REPLY_READ_CONFIG_HEADERS")
+    headers = reply.find("CONFIG_HEADERS")
+    if headers is None:
+        raise FlexMLError("CONFIG_HEADERS not found")
+    return headers.get("TIME_SYSCFG"), headers.get("TIME_USERS")
+
+
 def build_silence_all_bells_command(username: str, password: str) -> str:
     """Build CMD_SILENCE_ALL_BELLS. UNTESTED: sent without attributes."""
     return _build_command_envelope("<CMD_SILENCE_ALL_BELLS />", username, password)

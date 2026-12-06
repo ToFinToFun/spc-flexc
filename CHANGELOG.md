@@ -8,6 +8,19 @@ This repository starts from
 v1.1.5-beta.17. For the history before that, see the
 [upstream changelog](https://github.com/minimicro34/ha-spc-flexc/blob/main/CHANGELOG.md).
 
+## [2.0.0-beta.12] - 2026-12-06
+
+### Changed
+
+- A configuration change is now checked to be saved. Before `SAVE_CONFIG`
+  the integration reads the panel's last save times (`READ_CONFIG_HEADERS`).
+  If the save fails or its reply is lost, it checks them again and, unless
+  the save went through, sends `SAVE_CONFIG` once more at once; a second
+  failure fails the action with a warning that the panel may drop the
+  change. Checked on the reference panel: the checksum check can restart
+  the panel 6 s after an unsaved edit, a later save is too late, and a save
+  with nothing to save changes nothing.
+
 ## [2.0.0-beta.11] - 2026-12-05
 
 The same door fix as offered upstream in minimicro34/ha-spc-flexc#35 after

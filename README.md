@@ -651,8 +651,11 @@ current code. The next keypad or door login with the new code marks the key
 as confirmed.
 
 Every configuration change is followed by `SAVE_CONFIG`. Without it the
-panel restarts within about a minute and drops the change (see
-[docs/STATUS.md](docs/STATUS.md)).
+panel restarts within about a minute, sometimes after only a few seconds,
+and drops the change (see [docs/STATUS.md](docs/STATUS.md)). If the save
+fails or its reply is lost, the integration checks the panel's last save
+time (`READ_CONFIG_HEADERS`) and sends `SAVE_CONFIG` once more at once; if
+that fails too, the action fails with a warning that the change may be lost.
 
 ---
 

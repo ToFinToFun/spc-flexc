@@ -79,12 +79,14 @@ from .flexc.panel_control import (
     ALERT_ACTION_ISOLATE,
     build_alert_control_command,
     build_clear_all_alerts_command,
+    build_config_headers_command,
     build_engineer_mode_command,
     build_flexc_manual_test_command,
     build_save_config_command,
     build_set_clock_command,
     build_silence_all_bells_command,
     build_verify_user_command,
+    parse_config_headers,
     parse_simple_reply,
     parse_verify_user,
 )
@@ -1716,19 +1718,65 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         _LOGGER.info("SPC panel alerts cleared")
         await self.async_request_refresh()
 
+    async def _async_read_config_headers_locked(
+        self,
+    ) -> tuple[str | None, str | None] | None:
+        """Read when the configuration was last saved; None if not possible."""
+        try:
+            response = await self.client.async_send_flexml(
+                build_config_headers_command(
+                    self.client.command_username, self.client.command_password
+                )
+            )
+            return parse_config_headers(response)
+        except (FlexCError, FlexMLError) as err:
+            _LOGGER.debug("READ_CONFIG_HEADERS not read: %s", err)
+            return None
+
     async def _async_save_config_locked(self) -> None:
         """Save the panel configuration right after a change (lock held).
 
-        Without it the panel restarts and drops the change (see
-        build_save_config_command).
+        Without it the panel's checksum check restarts the panel and drops
+        the change, in one case 6 s after the edit (2026-12-06), so a save
+        that fails is repeated at once, never later. Saving with nothing to
+        save changes nothing, so the repeat is safe. Whether a save happened
+        is seen in READ_CONFIG_HEADERS: the save times move only when
+        something was saved.
         """
-        response = await self.client.async_send_flexml(
-            build_save_config_command(
-                self.client.command_username, self.client.command_password
-            )
+        command = build_save_config_command(
+            self.client.command_username, self.client.command_password
         )
-        parse_simple_reply(response, "SAVE_CONFIG")
-        _LOGGER.info("SPC configuration saved")
+        before = await self._async_read_config_headers_locked()
+        try:
+            parse_simple_reply(
+                await self.client.async_send_flexml(command), "SAVE_CONFIG"
+            )
+        except (FlexCError, FlexMLError) as err:
+            first_error = err
+        else:
+            _LOGGER.info("SPC configuration saved")
+            return
+        if before is not None:
+            after = await self._async_read_config_headers_locked()
+            if after is not None and after != before:
+                _LOGGER.info(
+                    "SPC configuration saved (the reply to SAVE_CONFIG was lost: %s)",
+                    first_error,
+                )
+                return
+        _LOGGER.warning("SAVE_CONFIG failed (%s); sending it once more", first_error)
+        try:
+            parse_simple_reply(
+                await self.client.async_send_flexml(command), "SAVE_CONFIG"
+            )
+        except (FlexCError, FlexMLError) as err:
+            raise FlexMLError(
+                "The change may not be saved: SAVE_CONFIG failed twice "
+                f"({first_error}; {err}). If it was not saved, the panel "
+                "restarts within about a minute and goes back to the last "
+                "saved configuration."
+            ) from err
+        _LOGGER.info("SPC configuration saved on the second try")
 
     async def _async_send_panel_command(
         self, command: str, name: str, *, save: bool = False

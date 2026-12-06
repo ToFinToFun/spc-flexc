@@ -69,7 +69,9 @@ calendars or zones is only held in the panel's memory. Unless
 minute and it restarts with the last saved configuration: the change is lost
 and the alarm system is interrupted. The integration sends `SAVE_CONFIG`
 right after every configuration change. After a write, the system log shows
-"Saving panel configuration" and no system start.
+"Saving panel configuration" and no system start. The check can come as
+soon as 6 s after the edit, so a failed save is repeated at once, and
+`READ_CONFIG_HEADERS` (the last save times) shows whether it saved.
 
 **Never send a partial edit.** `EDIT_USER` and `EDIT_CALENDAR` need the whole
 record read back first. `EDIT_HOLDUP_CONFIG` without attributes overwrote
@@ -119,9 +121,10 @@ global ID (`0` = local); not confirmed.
 
 ## Left to do
 
-1. Read-only configuration: `READ_PANEL_INFO` and `READ_CONFIG_HEADERS`
-   answer but repeat the panel summary; `READ_AREAS_CFG` needs an unknown
-   attribute.
+1. Read-only configuration: `READ_PANEL_INFO` answers but repeats the panel
+   summary; `READ_AREAS_CFG` needs an unknown attribute.
+   (`READ_CONFIG_HEADERS` gives the last save times and is used to check
+   `SAVE_CONFIG`.)
 2. Hold-up configuration (`GET_HOLDUP_CONFIG` / `EDIT_HOLDUP_CONFIG`).
 3. Fob, PACE, TWW tag and SMS commands (needs a panel with that hardware).
 4. A capabilities view listing every function as: works; untested; not

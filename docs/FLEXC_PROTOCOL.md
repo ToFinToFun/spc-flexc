@@ -63,9 +63,14 @@ reported by an earlier manual session and are to be re-verified.
 | `0` | OK (`CMD_RESULT="OK"`) |
 | `12`, `102` | Missing or invalid parameter. During discovery, `102` for an ID marks the end of the ID range. |
 | `13` | Object not found |
-| `15`, `16` | Calendar parameter error |
+| `15`, `16` | Calendar parameter error; `16` also for `EDIT_USER` with no user profile (2026-12-06) |
 | `17` | Not available on this panel, or the record is incomplete. Not a permission error. |
 | `20` | Nothing to restore (`ZONE_CONTROL` restore on a zone that is not in alarm) |
+| `50` | `ADD_USER` for a user number that is already in use (2026-12-06) |
+| `51` | `EDIT_USER` with a user profile that does not exist (2026-12-06) |
+| `56` | `EDIT_USER`: the name is already used by another user; the check is case-sensitive (`Test` refused, `test` accepted; 2026-12-06) |
+| `59` | Invalid PIN: decoded with the user's key it has more than 8 digits (wrong key), or another user already has it (2026-12-06/07) |
+| `62` | `DELETE_USER_PROFILE` for a profile that a user still has (2026-12-06) |
 | `52` | Needs engineer authentication |
 | `54` | Authentication failed |
 | `75` | Unknown alert (`ALERT_CONTROL` with the alert number instead of the SYSALERT bit) |
@@ -331,7 +336,61 @@ that user number (checked 2026-11-10 on test user 65, followed by
 `SAVE_CONFIG`); the reply carries `<USER_RESULT USER_ID="65" RESULT="0"/>`.
 The key stays the same for a user number across delete and add, so it can be
 learned once from a known code. `DELETE_USER USER_ID` + `SAVE_CONFIG` works.
-`59` means the PIN was encoded with the wrong key.
+`59` means the PIN was encoded with the wrong key, or that another user
+already has that PIN.
+
+PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
+`READ_INTRUDER_CFG PIN="4"`):
+
+- `EDIT_USER` with a new PIN logs "BYTE AV ANVÄNDAR PIN" and, after
+  `SAVE_CONFIG`, moves `TIME_USERS`. The same PIN again is accepted and
+  saves nothing.
+- FlexC does not check the PIN length against the panel setting: PINs of 4,
+  5, 7 and 8 digits were all accepted and saved. Whether a keypad accepts a
+  PIN longer than the setting is not checked yet, so a PIN of another length
+  should be refused before it is sent.
+- **A wrong current PIN is not detected.** The key is worked out as stored
+  value XOR current PIN; with a wrong current PIN the key is wrong, the panel
+  accepts the new value and stores a PIN nobody knows (here an 8-digit one),
+  and the read-back still matches because it compares the encoded value that
+  was sent. Only a stored key that is already confirmed can catch this: the
+  key worked out from the given PIN must equal it.
+- The stored keys of four user numbers are all different and are not the
+  user number in any simple form, so each key has to be learnt from a known
+  PIN of that user number.
+- `RESULT="59"`: the PIN, decoded with the user's real key, has more than
+  8 digits (values decoding to 123456789 and 1234567890 gave `59`,
+  99999999 gave `0`). This is the panel's only guard against a wrong key. A
+  random wrong key almost always gives `59`, but a wrong current PIN changes
+  the key only by the XOR of two short PINs, so the result usually stays
+  within 8 digits and is accepted.
+- The PIN is stored as an integer: `0123` was stored as `123`. The panel
+  cannot tell `0123` from `123`, so a PIN with leading zeros is only the
+  same PIN when it has exactly the panel's PIN length.
+- `CARD_NO` set to a 9-digit test number and back to `0` (no card) through
+  `EDIT_USER` + `SAVE_CONFIG`: both read back as set. Duplicate card numbers
+  were not tried, since that could involve a real user's card.
+- Seven PIN changes in a row from FlexC were all accepted: the panel's
+  "PIN changes" setting (5) does not limit them. `GET_USER_STATUS`
+  `PIN_CHANGE_COUNT` stayed `0` and `LAST_PIN_CHANGE` moved, so the count is
+  probably the user's own changes at a keypad.
+- The panel does not check validity dates: `END_DATE` before `START_DATE`
+  was accepted and saved. A user needs at least one profile (`16`), and a
+  profile that does not exist is refused (`51`).
+- **Duplicate PINs are refused with `59`**, the same code as a wrong key
+  (checked 2026-12-07 on test users 95 and 96; 96 was made on the web page,
+  which assigns a generated PIN). `ADD_USER` with the PIN of another user and
+  `EDIT_USER` changing a PIN to another user's PIN both gave `59`; the same
+  PINs on their own were accepted. The web page says "Ogiltig PIN-kod" in the
+  same case. A user's own current PIN again is accepted. `0` + another
+  user's 4-digit PIN is the same integer and also gave `59`.
+- **A longer PIN that starts with another user's PIN is accepted:** a
+  5-digit PIN made of user 95's 4-digit PIN plus one digit was saved for
+  user 96. On a panel set to 4 digits that PIN is probably not usable at a
+  keypad, which is one more reason to refuse PINs of another length.
+- So `59` alone can't tell a wrong key from a duplicate. With a confirmed
+  key, `59` means the PIN is in use (or has more than 8 digits, which the
+  schema already blocks).
 
 Earlier tries: `ADD_USER` (not working then): `12` without `USER_ID`, `17` without `PIN`,
 `59` with a `PIN` in any format tried. `PIN` is stored as 8 hex digits, the
@@ -346,6 +405,52 @@ and reloads the last saved configuration (checked on the reference panel,
 "Sparar centralens konfiguration" and the change stays. `RESULT="56"` was
 seen once while such a restart began (the new name was also used by
 another user).
+
+**Checking a save** (reference panel, 2026-12-06; test user 95, test
+profile 7, an exception day in 2030 and a rename of unused zone 12, all
+undone again):
+
+- `READ_CONFIG_HEADERS` answers `TIME_SYSCFG`, `CRC_SYSCFG`, `TIME_USERS`
+  and `CRC_USERS`. Each `TIME_*` is the panel's local time, in seconds since
+  1 January 2000, of the last save of that part of the configuration; the
+  `CRC_*` changes with it.
+- Users and user profiles are saved in the users part: adding, renaming and
+  deleting a user, and adding and deleting a profile, moved `TIME_USERS` to
+  the second of the save. Calendar exception days and zones are in the
+  system part: adding and deleting an exception day, and renaming a zone
+  with `EDIT_ZONE` in full engineer mode, moved `TIME_SYSCFG`.
+- An edit that is not saved does not move them, although `GET_USER_CONFIG`
+  already returns the new value. So reading the record back does not show
+  that a change was saved; the headers do.
+- `SAVE_CONFIG` with nothing to save answers `0` and moves nothing (seen
+  four times), so repeating a save is safe. An `EDIT_USER` that sends the
+  record unchanged is logged as "Ändra användare" but not as a rename, its
+  save moves nothing, and without a save the panel does not restart.
+- The checksum check seems to run about once a minute on the panel's own
+  cycle, not at a fixed delay after the edit. Unsaved renames were followed
+  by "KONFIGURERING CHECKSUM OGILTIGA" and `SYSTEMSTART` after 6 s, 24 s and
+  53 s (earlier, 2026-11: 1-33 s). Two restarts in a row came exactly 60 s
+  apart. A save 40 s after the edit was too late: the panel had restarted,
+  the save answered `0` and saved nothing, and the old name was back.
+  FlexC was back about 21 s after `SYSTEMSTART`.
+- So a failed save has to be repeated at once; the integration reads the
+  headers before `SAVE_CONFIG`, and if the save fails, checks them, sends
+  `SAVE_CONFIG` once more unless they moved, and reports the change as
+  possibly lost if that fails too. Unchanged headers after a save answered
+  `0` are not an error: the edit may have changed nothing.
+- Unsaved changes are lost in a restart whatever the command:
+  `EDIT_USER`, `ADD_CALEX` and `EDIT_CALENDAR_WEEK` (on an unused week type)
+  all came back as before. (An older note here said `EDIT_CALENDAR_WEEK`
+  never restarted the panel; those tries most likely changed nothing.)
+- **Full engineer mode is different.** `EDIT_ZONE` (engineer login) moved
+  `TIME_SYSCFG` at once, without `SAVE_CONFIG`, and the panel did not
+  restart. An unsaved `ADD_CALEX` from the command login in engineer mode
+  did not move the headers and did not restart the panel either (75 s); the
+  next zone edit saved it with its own change. Leaving engineer mode logs
+  "KONFIGURATION ÄNDRAD" but did not move the headers. So a save writes
+  every pending change of that part, also ones made by someone else.
+- `GET_PANEL_SUMMARY` reports the same two save times as `TIME_SYSCFG` and
+  `TIME_USERS` (`HHMMSSDDMMYYYY`); the integration already watches both.
 
 `EDIT_USER` needs the whole record (a partial one answered `17` in an earlier
 session). Send it back without `WEBPASS_DATA`: the web password is tied to the
@@ -625,7 +730,7 @@ Status words used below:
 | File | `UPGRADE_PANEL_FIRMWARE`, `UPGRADE_PERIPHERAL_FIRMWARE`, `UPLOAD_FILE`, `DOWNLOAD_FILE`, `RESET_PANEL` | File and reset commands | not built; risk: firmware, configuration files and panel reset |
 | Legacy | `STATUS_PANEL` | Get Panel Status | used (system alert and Ethernet sensors); `SYSINFO`, `PSU`, `SYSALERT` masks, `MODEM`, `ETHERNETINFO` |
 | Legacy | `READ_PANEL_INFO` | Get Panel Info | not built; answers `0` (`INFO`) |
-| Legacy | `READ_CONFIG_HEADERS` | Get Headers of Configuration Files | not built; answers `0` (`TIME_SYSCFG`, `CRC_SYSCFG`, `TIME_USERS`, `CRC_USERS`) |
+| Legacy | `READ_CONFIG_HEADERS` | Get Headers of Configuration Files | used: checks that `SAVE_CONFIG` saved (see *Checking a save*) |
 | Legacy | `READ_LANG_CFG` | Get Language Configuration | used (installed languages for users); answers `0` (`LANGUAGE_STATUS`) |
 | Legacy | `READ_INTRUDER_CFG` | Get Intruder Configuration | used (Panel settings sensor); `INTRUDER` with system options and timers |
 | Legacy | `READ_AREAS_CFG` | Get the Area Configuration | not built; `12` without attributes |
