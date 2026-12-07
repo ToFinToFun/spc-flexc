@@ -391,7 +391,11 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
     dates (expired, or not valid yet), so a `54` only means "wrong PIN"
     for a user who is valid now.
   `VERIFY_USER_ON_PANEL` was used; the failed logins did not raise *Code
-  Tamper*. The panel's code lockout (`READ_INTRUDER_CFG` `CODE_LOCKOUT1` =
+  Tamper*, and neither the right nor the wrong logins as the user appear in
+  the system log. Used by the integration since 2.0.0-beta.12: enabling PIN
+  management, `set_pin` with the current PIN, and after every PIN set
+  (checked live on test user 95: wrong PINs refused, right ones confirmed
+  the key at once, a user with future validity dates unchecked). The panel's code lockout (`READ_INTRUDER_CFG` `CODE_LOCKOUT1` =
   5, `CODE_LOCKOUT_TIME` = 900 s) was not tested: at most two wrong PINs in
   a row were sent.
 - `CHANGE_USERS_OWN_PIN` acts on the logged-in user: with the command login
