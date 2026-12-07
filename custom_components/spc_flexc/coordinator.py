@@ -2092,8 +2092,17 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         _LOGGER.info("SPC zone %d configuration changed", zone_id)
         if after["NAME"] != record["NAME"] or after["AREA"] != record["AREA"]:
             # Names and areas are read at setup; our own SAVE_CONFIG does not
-            # trigger the reload a change on the panel would.
-            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
+            # trigger the reload a change on the panel would. The reload is
+            # awaited: while it runs no action of the integration can be
+            # called (2-5 s on the reference panel, 2026-12-06), so a script
+            # that renames a zone and then leaves engineer mode would fail.
+            # The engineer login survives the reload (kept in hass.data).
+            if not await self.hass.config_entries.async_reload(self.entry.entry_id):
+                _LOGGER.warning(
+                    "SPC zone %d was changed and saved, but reloading the "
+                    "integration to show the new name or area failed",
+                    zone_id,
+                )
         else:
             await self.async_request_refresh()
         return after

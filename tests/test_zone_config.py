@@ -136,6 +136,27 @@ async def test_edit_zone_name_reloads_the_integration() -> None:
     after = before.replace('NAME="Test zone"', 'NAME="New name"')
     coordinator = _coordinator([before, EMPTY, after])
     coordinator.hass = MagicMock()
+    coordinator.hass.config_entries.async_reload = AsyncMock(return_value=True)
     coordinator.entry = MagicMock()
     await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, name="New name")
-    coordinator.hass.config_entries.async_schedule_reload.assert_called_once()
+    # Awaited, so the next action (e.g. leaving engineer mode) finds the
+    # integration loaded again.
+    coordinator.hass.config_entries.async_reload.assert_awaited_once_with(
+        coordinator.entry.entry_id
+    )
+    coordinator.hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_edit_zone_failed_reload_does_not_fail_the_saved_change(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    before = RECORD.format(attrib="00000080", delay="49")
+    after = before.replace('NAME="Test zone"', 'NAME="New name"')
+    coordinator = _coordinator([before, EMPTY, after])
+    coordinator.hass = MagicMock()
+    coordinator.hass.config_entries.async_reload = AsyncMock(return_value=False)
+    coordinator.entry = MagicMock()
+    result = await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, name="New name")
+    assert result["NAME"] == "New name"
+    assert "reloading the integration" in caplog.text

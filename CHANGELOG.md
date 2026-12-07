@@ -34,6 +34,10 @@ v1.1.5-beta.17. For the history before that, see the
   the web page. The panel gives 59 both when another user already has the
   PIN and when the key is wrong.
 - Error messages name the meaning of result codes 50, 51, 56, 59 and 62.
+- `edit_zone` waits for the reload after a new zone name or area before it
+  returns. While the integration reloads (2-5 s) no action can be called, so
+  a script that renamed a zone and then left engineer mode failed and left
+  the panel in full engineer mode. The engineer login was kept.
 
 ## [2.0.0-beta.11] - 2026-12-05
 
