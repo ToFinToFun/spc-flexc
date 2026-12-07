@@ -124,26 +124,31 @@ global ID (`0` = local); not confirmed.
 
 ## Left to do
 
-1. Read-only configuration: `READ_PANEL_INFO` answers but repeats the panel
-   summary; `READ_AREAS_CFG` needs an unknown attribute.
-   (`READ_CONFIG_HEADERS` gives the last save times and is used to check
-   `SAVE_CONFIG`.)
-2. Hold-up configuration (`GET_HOLDUP_CONFIG` / `EDIT_HOLDUP_CONFIG`).
-3. Fob, PACE, TWW tag and SMS commands (needs a panel with that hardware).
-4. A capabilities view listing every function as: works; untested; not
+The one list of what is open; kept up to date.
+
+Could be built (none needed for the reference installation):
+1. Refuse a card number that another user already has, before it is sent.
+   Whether the panel refuses it itself is not known.
+2. Hold-up configuration, read only (`GET_HOLDUP_CONFIG` answers `0`).
+3. A capabilities view listing every function as: works; untested; not
    allowed in the Command Profile; needs the engineer login; not built;
    hardware missing.
-5. Three system alerts that the panel's status page lists are not mapped to a
-   `SYSALERT` bit yet: *User Duress*, *User RF FOB Panic* and *Wireless Two Way
-   Devices Require Relearning*.
-6. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*, *PIR*):
-   the panel's web page shows it, but no FlexC command reports it so far.
-7. Upstream: the long-reply acknowledgement and the `CMD_STATUS_PANEL` fault
-   read are merged in [minimicro34/ha-spc-flexc](https://github.com/minimicro34/ha-spc-flexc)
-   v1.1.10 (#20, #21); the panel logs are offered in #25, the door and access
-   information next.
+4. `READ_AREAS_CFG` needs an attribute nobody has found; `READ_PANEL_INFO`
+   only repeats the panel summary.
 
-Not planned without a backup and great care, because they can switch FlexC
-off or disrupt the panel: deleting ATS/ATP/profiles, replacing the FlexC
-key, firmware upload, file upload/download, panel reset, `RECONFIG_XBUS`,
+Not reported over FlexC (every command in the catalogue was tried); only the
+panel's web page shows them:
+5. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
+   *PIR*).
+6. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
+   Panic*, *Wireless Two Way Devices Require Relearning*. Duress and fob
+   panic may still come as events; not seen, no such hardware here.
+7. The door controller's lock relay: worked around with event `3000` and the
+   door's `GRANTED_TIME` (*Entry granted window*).
+
+Needs hardware or firmware we don't have: fobs, PACE, TWW tags, SMS, modem,
+ARC, camera, verification zones, virtual keypad; firmware other than 3.14.1.
+
+Deliberately not built (can cut FlexC off or disrupt the panel): firmware and
+file transfer, panel reset, FlexC administration, X-BUS reconfiguration,
 engineer and manufacturer access grants.
