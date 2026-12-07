@@ -43,6 +43,9 @@ v1.1.5-beta.17. For the history before that, see the
 - The panel's `RESULT 59` now fails the action with "Invalid PIN code", as on
   the web page. The panel gives 59 both when another user already has the
   PIN and when the key is wrong.
+- The panel's refusal of a card number that another user already has
+  (`RESULT 60`) fails the action with "Duplicate card number", as on the
+  web page.
 - Error messages name the meaning of result codes 50, 51, 56, 59 and 62.
 - `edit_zone` waits for the reload after a new zone name or area before it
   returns. While the integration reloads (2-5 s) no action can be called, so

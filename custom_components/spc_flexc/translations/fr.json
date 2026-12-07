@@ -466,6 +466,9 @@
     },
     "current_pin_mismatch_unconfirmed": {
       "message": "Le code PIN actuel de l'utilisateur {user_id} ne correspond pas au code donné lors de l'activation de la gestion des PIN. Rien n'a été modifié. Si ce code était faux, désactivez puis réactivez la gestion des PIN avec le bon code."
+    },
+    "duplicate_card": {
+      "message": "Numéro de carte en double : un autre utilisateur possède déjà cette carte."
     }
   },
   "options": {

@@ -571,6 +571,9 @@
     },
     "current_pin_mismatch_unconfirmed": {
       "message": "Den nuvarande PIN-koden för användare {user_id} stämmer inte med koden som angavs när PIN-hanteringen slogs på. Inget ändrades. Om den koden var fel: stäng av PIN-hanteringen och slå på den igen med rätt kod."
+    },
+    "duplicate_card": {
+      "message": "Dubblett av kortnummer: en annan användare har redan det här kortet."
     }
   },
   "options": {

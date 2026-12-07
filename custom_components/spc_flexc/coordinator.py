@@ -176,10 +176,10 @@ def _float_value(value: Any, suffix: str = "") -> float | None:
         return None
 
 
-class PinRefusedError(ValueError):
-    """A PIN refused before or by the panel; the message is translated.
+class RefusedValueError(ValueError):
+    """A PIN or card refused before or by the panel; the message is translated.
 
-    The PINs are never part of it.
+    The PINs and card numbers are never part of it.
     """
 
     def __init__(
@@ -191,19 +191,21 @@ class PinRefusedError(ValueError):
         self.placeholders = placeholders or {}
 
 
-@contextmanager
-def _invalid_pin_as_refused() -> Iterator[None]:
-    """Turn the panel's RESULT 59 into the web page's "Invalid PIN code".
+# Panel refusals shown with the web page's words (checked 2026-12-07):
+# 59 comes both when another user already has the PIN and when the PIN,
+# decoded with the user's key, has more than 8 digits (a wrong key); the
+# panel does not say which. 60: another user already has the card number.
+_USER_REFUSALS = {"59": "invalid_pin", "60": "duplicate_card"}
 
-    59 comes both when another user already has the PIN and when the PIN,
-    decoded with the user's key, has more than 8 digits (a wrong key);
-    the panel does not say which (checked 2026-12-07).
-    """
+
+@contextmanager
+def _user_refusal_as_message() -> Iterator[None]:
+    """Turn the panel's refusal of a PIN or card into a translated message."""
     try:
         yield
     except FlexMLReplyError as err:
-        if err.code == "59":
-            raise PinRefusedError("invalid_pin") from err
+        if err.code in _USER_REFUSALS:
+            raise RefusedValueError(_USER_REFUSALS[err.code]) from err
         raise
 
 
@@ -1025,7 +1027,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             del record, updated
             response = await self.client.async_send_flexml(command)
             del command
-            parse_simple_reply(response, "EDIT_USER")
+            with _user_refusal_as_message():
+                parse_simple_reply(response, "EDIT_USER")
             await self._async_save_config_locked()
             await self._async_read_users_locked(force=True)
         _LOGGER.info("SPC user %d changed", user_id)
@@ -1122,7 +1125,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         """
         length = _int_value(self.state.intruder_config.get("pin"))
         if length is not None and 4 <= length <= 8 and len(pin) != length:
-            raise PinRefusedError("pin_length", {"length": str(length)})
+            raise RefusedValueError("pin_length", {"length": str(length)})
 
     def _key_for(
         self, user_id: int, record: dict[str, str], current_pin: str | None
@@ -1140,7 +1143,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 )
                 return key
             if key != entry["key"]:
-                raise PinRefusedError(
+                raise RefusedValueError(
                     "current_pin_wrong"
                     if entry["confirmed"]
                     else "current_pin_mismatch_unconfirmed",
@@ -1208,7 +1211,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             del record, updated
             response = await self.client.async_send_flexml(command)
             del command
-            with _invalid_pin_as_refused():
+            with _user_refusal_as_message():
                 parse_simple_reply(response, "EDIT_USER")
             await self._async_save_config_locked()
             check = await self._async_read_user_record_locked(user_id)
@@ -1244,7 +1247,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 "panel and enable PIN management for it"
             )
         self._check_pin_length(pin)
-        with _invalid_pin_as_refused():
+        with _user_refusal_as_message():
             await self._async_send_panel_command(
                 build_add_user_command(
                     user_id,

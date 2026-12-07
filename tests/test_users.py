@@ -309,17 +309,17 @@ def _pin_coordinator(stored: str = "5A5A1779") -> MagicMock:
 async def test_pin_of_another_length_than_the_panel_setting_is_refused(
     pin: str,
 ) -> None:
-    from custom_components.spc_flexc.coordinator import PinRefusedError
+    from custom_components.spc_flexc.coordinator import RefusedValueError
 
     coordinator = _pin_coordinator()
     coordinator.state.intruder_config = {"pin": "4"}
     coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
-    with pytest.raises(PinRefusedError) as err:
+    with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_set_pin(coordinator, 7, pin)
     assert err.value.translation_key == "pin_length"
     assert err.value.placeholders == {"length": "4"}
     coordinator._async_send_panel_command = AsyncMock()
-    with pytest.raises(PinRefusedError):
+    with pytest.raises(RefusedValueError):
         await SpcFlexCCoordinator.async_add_user(coordinator, 7, "Guest", [6], pin)
     coordinator.client.async_send_flexml.assert_not_awaited()
     coordinator._async_send_panel_command.assert_not_awaited()
@@ -349,7 +349,7 @@ async def test_pin_length_unknown_or_matching_is_sent() -> None:
 async def test_wrong_current_pin_is_caught_by_the_stored_key(
     confirmed: bool, translation_key: str
 ) -> None:
-    from custom_components.spc_flexc.coordinator import PinRefusedError
+    from custom_components.spc_flexc.coordinator import RefusedValueError
 
     coordinator = _pin_coordinator()
     coordinator._pin_keys[7] = {
@@ -359,7 +359,7 @@ async def test_wrong_current_pin_is_caught_by_the_stored_key(
     }
     # 1358 instead of 1357: without the check the panel would store a PIN
     # nobody knows (seen on a real panel 2026-12-06).
-    with pytest.raises(PinRefusedError) as err:
+    with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1358")
     assert err.value.translation_key == translation_key
     assert err.value.placeholders == {"user_id": "7"}
@@ -388,12 +388,12 @@ async def test_current_pin_without_stored_key_is_sent_with_a_warning(
 
 @pytest.mark.asyncio
 async def test_result_59_on_edit_user_is_invalid_pin_and_not_saved() -> None:
-    from custom_components.spc_flexc.coordinator import PinRefusedError
+    from custom_components.spc_flexc.coordinator import RefusedValueError
 
     coordinator = _pin_coordinator()
     coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
     coordinator.client.async_send_flexml = AsyncMock(return_value=EDIT_59)
-    with pytest.raises(PinRefusedError) as err:
+    with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
     assert err.value.translation_key == "invalid_pin"
     coordinator._async_save_config_locked.assert_not_awaited()
@@ -402,7 +402,7 @@ async def test_result_59_on_edit_user_is_invalid_pin_and_not_saved() -> None:
 
 @pytest.mark.asyncio
 async def test_result_59_on_add_user_is_invalid_pin_other_codes_pass() -> None:
-    from custom_components.spc_flexc.coordinator import PinRefusedError
+    from custom_components.spc_flexc.coordinator import RefusedValueError
     from custom_components.spc_flexc.flexc.flexml import FlexMLReplyError
 
     coordinator = _coordinator()
@@ -410,7 +410,7 @@ async def test_result_59_on_add_user_is_invalid_pin_other_codes_pass() -> None:
     coordinator._async_send_panel_command = AsyncMock(
         side_effect=FlexMLReplyError("REPLY_ADD_USER failed", code="59")
     )
-    with pytest.raises(PinRefusedError) as err:
+    with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_add_user(coordinator, 95, "Guest", [6], "0065")
     assert err.value.translation_key == "invalid_pin"
     coordinator._async_send_panel_command = AsyncMock(
@@ -418,16 +418,37 @@ async def test_result_59_on_add_user_is_invalid_pin_other_codes_pass() -> None:
     )
     with pytest.raises(FlexMLReplyError) as other:
         await SpcFlexCCoordinator.async_add_user(coordinator, 95, "Guest", [6], "0065")
-    assert not isinstance(other.value, PinRefusedError)
+    assert not isinstance(other.value, RefusedValueError)
 
 
 def test_refused_pin_becomes_a_translated_validation_error() -> None:
     from homeassistant.exceptions import ServiceValidationError
 
-    from custom_components.spc_flexc.coordinator import PinRefusedError
-    from custom_components.spc_flexc.services import _pin_refused
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+    from custom_components.spc_flexc.services import _refused_value
 
-    error = _pin_refused(PinRefusedError("pin_length", {"length": "4"}))
+    error = _refused_value(RefusedValueError("pin_length", {"length": "4"}))
     assert isinstance(error, ServiceValidationError)
     assert error.translation_key == "pin_length"
     assert error.translation_placeholders == {"length": "4"}
+
+
+@pytest.mark.asyncio
+async def test_result_60_on_edit_user_is_duplicate_card_and_not_saved() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    # The panel itself refuses a card number another user has (RESULT 60,
+    # checked 2026-12-07); the integration only words it.
+    coordinator = _coordinator()
+    coordinator._async_read_user_record_locked = AsyncMock(
+        return_value=parse_user_records(REPLY)[1]
+    )
+    coordinator.client.async_send_flexml = AsyncMock(
+        return_value='<FLEXML_REPLY VER="1.0"><REPLY_EDIT_USER RESULT="60" '
+        'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+    )
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_edit_user(coordinator, 8, card_number="12345")
+    assert err.value.translation_key == "duplicate_card"
+    assert "12345" not in str(err.value)
+    coordinator._async_save_config_locked.assert_not_awaited()

@@ -20,7 +20,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN
-from .coordinator import PinRefusedError
+from .coordinator import RefusedValueError
 from .flexc.calendars import DAYS, SpcCalendarException, parse_periods
 from .flexc.connection import FlexCError
 from .flexc.flexml import FlexMLError, FlexMLReplyError
@@ -287,8 +287,8 @@ async def _async_user_command(hass: HomeAssistant, call: ServiceCall) -> None:
             )
         else:
             await coordinator.async_delete_user(data["user_id"])
-    except PinRefusedError as err:
-        raise _pin_refused(err) from err
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:
@@ -317,7 +317,7 @@ ENABLE_PIN_MANAGEMENT_SCHEMA = vol.Schema(
 )
 
 
-def _pin_refused(err: PinRefusedError) -> ServiceValidationError:
+def _refused_value(err: RefusedValueError) -> ServiceValidationError:
     """The translated error for a refused PIN (the PIN is not part of it)."""
     return ServiceValidationError(
         translation_domain=DOMAIN,
@@ -340,8 +340,8 @@ async def _async_set_pin(hass: HomeAssistant, call: ServiceCall) -> None:
             await coordinator.async_set_pin(
                 call.data["user_id"], call.data["pin"], call.data.get("current_pin")
             )
-    except PinRefusedError as err:
-        raise _pin_refused(err) from err
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:

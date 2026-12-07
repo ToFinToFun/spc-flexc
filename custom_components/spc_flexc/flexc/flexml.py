@@ -37,6 +37,7 @@ RESULT_MEANINGS: dict[str, str] = {
     "54": "authentication failed",
     "56": "name already in use",
     "59": "invalid PIN: wrong key, or another user has it",
+    "60": "another user already has this card number",
     "62": "user profile is in use",
     "65": "not allowed for this login or command profile",
     "78": "not allowed while the panel is in installer mode",

@@ -127,23 +127,22 @@ global ID (`0` = local); not confirmed.
 The one list of what is open; kept up to date.
 
 Could be built (none needed for the reference installation):
-1. Refuse a card number that another user already has, before it is sent.
-   Whether the panel refuses it itself is not known.
-2. Hold-up configuration, read only (`GET_HOLDUP_CONFIG` answers `0`).
-3. A capabilities view listing every function as: works; untested; not
+1. Hold-up configuration, read only (`GET_HOLDUP_CONFIG` answers `0`).
+2. A capabilities view listing every function as: works; untested; not
    allowed in the Command Profile; needs the engineer login; not built;
    hardware missing.
-4. `READ_AREAS_CFG` needs an attribute nobody has found; `READ_PANEL_INFO`
+3. `READ_AREAS_CFG` needs an attribute nobody has found (tried: none,
+   `ID`, `AREA_ID`, `AREA`, `AREA_NO`, `INDEX`, `NUMBER`, all `12`); `READ_PANEL_INFO`
    only repeats the panel summary.
 
 Not reported over FlexC (every command in the catalogue was tried); only the
 panel's web page shows them:
-5. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
+4. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
    *PIR*).
-6. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
+5. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
    Panic*, *Wireless Two Way Devices Require Relearning*. Duress and fob
    panic may still come as events; not seen, no such hardware here.
-7. The door controller's lock relay: worked around with event `3000` and the
+6. The door controller's lock relay: worked around with event `3000` and the
    door's `GRANTED_TIME` (*Entry granted window*).
 
 Needs hardware or firmware we don't have: fobs, PACE, TWW tags, SMS, modem,

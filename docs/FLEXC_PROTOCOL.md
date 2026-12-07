@@ -70,6 +70,7 @@ reported by an earlier manual session and are to be re-verified.
 | `51` | `EDIT_USER` with a user profile that does not exist (2026-12-06) |
 | `56` | `EDIT_USER`: the name is already used by another user; the check is case-sensitive (`Test` refused, `test` accepted; 2026-12-06) |
 | `59` | Invalid PIN: decoded with the user's key it has more than 8 digits (wrong key), or another user already has it (2026-12-06/07) |
+| `60` | `EDIT_USER`: another user already has this card number (2026-12-07) |
 | `62` | `DELETE_USER_PROFILE` for a profile that a user still has (2026-12-06) |
 | `52` | Needs engineer authentication |
 | `54` | Authentication failed |
@@ -368,8 +369,10 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
   cannot tell `0123` from `123`, so a PIN with leading zeros is only the
   same PIN when it has exactly the panel's PIN length.
 - `CARD_NO` set to a 9-digit test number and back to `0` (no card) through
-  `EDIT_USER` + `SAVE_CONFIG`: both read back as set. Duplicate card numbers
-  were not tried, since that could involve a real user's card.
+  `EDIT_USER` + `SAVE_CONFIG`: both read back as set. **A card number that
+  another user has is refused with `60`** (`EDIT_USER` on a user without a
+  card, 2026-12-07; nothing changed). The web page says "Dubblett av
+  kortnummer" in the same case.
 - Seven PIN changes in a row from FlexC were all accepted: the panel's
   "PIN changes" setting (5) does not limit them. `GET_USER_STATUS`
   `PIN_CHANGE_COUNT` stayed `0` and `LAST_PIN_CHANGE` moved, so the count is

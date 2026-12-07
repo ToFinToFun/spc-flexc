@@ -571,6 +571,9 @@
     },
     "current_pin_mismatch_unconfirmed": {
       "message": "The current PIN of user {user_id} does not match the PIN given when PIN management was enabled. Nothing was changed. If that PIN was wrong, disable and enable PIN management again with the right one."
+    },
+    "duplicate_card": {
+      "message": "Duplicate card number: another user already has this card."
     }
   },
   "services": {
