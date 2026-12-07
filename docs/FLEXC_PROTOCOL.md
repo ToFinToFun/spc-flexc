@@ -1024,7 +1024,21 @@ and 4 have it for doors 1-3, so every door reads `...0009`. Checked by
 ticking door 2 on area 2: door 2 read `...000B`, then set back.
 
 `READ_AREAS_CFG` still answers `12` in installer mode, with no attributes,
-`ID` or `AREA_ID` (2026-11-13). The area options are on the web page's area
+`ID` or `AREA_ID` (2026-11-13).
+On 2026-12-07 a read-only sweep sent it with one attribute at a time, 84
+names in all (values `0`, `1` and `4` for the first 46, `0` and `1` for
+the rest), 218 commands: every one answered `12` with no other detail
+(`<REPLY_READ_AREAS_CFG RESULT="12" CMD_RESULT="ERROR"/>`). Names tried:
+`ID AREA_ID AREA AREA_NO AREA_NUM AREA_NUMBER AREA_INDEX AREA_IDX INDEX IDX
+NUMBER NUM NO NR AREAS AREA_MASK MASK AREA_ID_MASK FIRST LAST START END FROM
+TO COUNT ALL MODE TYPE PART AREA_CFG CFG CONFIG SECTION RECORD REC PAGE ITEM
+ENTRY OBJECT OBJ ELEMENT GROUP AREA_GROUP LANGUAGE LANG VERSION AREANO AREAID
+AREANUM AREANR AREAINDEX AREAIDX ANUM ANO AID NAREA NUMAREA NUMAREAS
+AREACOUNT NAREAS AREAS_ID AREA_NR CFG_ID CONFIG_ID RECORD_ID REC_ID ITEM_ID
+ENTRY_ID OBJECT_ID INDEX_ID START_ID END_ID FIRST_ID LAST_ID MAX MIN SIZE
+LEN LENGTH OFFSET POS POSITION SLOT CHANNEL UNIT NODE`. Not tried yet: two
+attributes at once, and a child element instead of an attribute. Vanderbilt's
+published command list names it only ("Get the Area Configuration"). The area options are on the web page's area
 form (`secure.htm?page=area_edit&area=N&action=update`).
 
 ## Web page notes
