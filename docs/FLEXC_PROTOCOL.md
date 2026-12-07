@@ -355,8 +355,8 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
   value XOR current PIN; with a wrong current PIN the key is wrong, the panel
   accepts the new value and stores a PIN nobody knows (here an 8-digit one),
   and the read-back still matches because it compares the encoded value that
-  was sent. Only a stored key that is already confirmed can catch this: the
-  key worked out from the given PIN must equal it.
+  was sent. The panel's PIN login check below catches it, so the
+  integration checks the current PIN that way before anything is sent.
 - The stored keys of four user numbers are all different and are not the
   user number in any simple form, so each key has to be learnt from a known
   PIN of that user number.
@@ -396,7 +396,9 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
   the system log. Used by the integration since 2.0.0-beta.12: enabling PIN
   management, `set_pin` with the current PIN, and after every PIN set
   (checked live on test user 95: wrong PINs refused, right ones confirmed
-  the key at once, a user with future validity dates unchecked). The panel's code lockout (`READ_INTRUDER_CFG` `CODE_LOCKOUT1` =
+  the key at once, a user with future validity dates unchecked). Since the
+  next version a key is only stored when the panel accepted the PIN, and a
+  current PIN the panel can't check (user outside its dates) is refused. The panel's code lockout (`READ_INTRUDER_CFG` `CODE_LOCKOUT1` =
   5, `CODE_LOCKOUT_TIME` = 900 s) was not tested: at most two wrong PINs in
   a row were sent.
 - `CHANGE_USERS_OWN_PIN` acts on the logged-in user: with the command login
@@ -415,8 +417,8 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
   5-digit PIN made of user 95's 4-digit PIN plus one digit was saved for
   user 96. On a panel set to 4 digits that PIN is probably not usable at a
   keypad, which is one more reason to refuse PINs of another length.
-- So `59` alone can't tell a wrong key from a duplicate. With a confirmed
-  key, `59` means the PIN is in use (or has more than 8 digits, which the
+- So `59` alone can't tell a wrong key from a duplicate. With a key the
+  panel has checked, `59` means the PIN is in use (or has more than 8 digits, which the
   schema already blocks).
 
 Earlier tries: `ADD_USER` (not working then): `12` without `USER_ID`, `17` without `PIN`,
@@ -850,7 +852,7 @@ baseline.
 
 | `EV_ID` | Meaning | Status |
 | --- | --- | --- |
-| 4003, 4004 | User logged in / out at a keypad; fields `USER_ID`, `USER_NAME`, `KEYPAD_ID`, `KEYPAD_NAME`, `AREA_ID`, `AREA_NAME` (only `USER_ID` is used, to confirm a PIN key) | Checked on panel (2026-11-10) |
+| 4003, 4004 | User logged in / out at a keypad; fields `USER_ID`, `USER_NAME`, `KEYPAD_ID`, `KEYPAD_NAME`, `AREA_ID`, `AREA_NAME` (not used since PIN keys are checked by a login as the user) | Checked on panel (2026-11-10) |
 | 5312 | X-BUS physical tamper fault | Checked on panel (CHANGELOG 1.1.1) |
 | 5314, 5315 | X-BUS tamper inhibited / de-inhibited | Checked on panel (CHANGELOG 1.1.1) |
 | 5316, 5317 | X-BUS tamper isolated / de-isolated | Checked on panel (CHANGELOG 1.1.1) |

@@ -462,16 +462,22 @@
       "message": "La centrale utilise des codes PIN à {length} chiffres. Saisissez un code à {length} chiffres."
     },
     "current_pin_wrong": {
-      "message": "Le code PIN actuel de l'utilisateur {user_id} est incorrect. Rien n'a été modifié."
-    },
-    "current_pin_mismatch_unconfirmed": {
-      "message": "Le code PIN actuel de l'utilisateur {user_id} ne correspond pas au code donné lors de l'activation de la gestion des PIN. Rien n'a été modifié. Si ce code était faux, désactivez puis réactivez la gestion des PIN avec le bon code."
+      "message": "Code PIN erroné : la centrale n'accepte pas ce code pour l'utilisateur {user_id}. Rien n'a été modifié."
     },
     "duplicate_card": {
       "message": "Numéro de carte en double : un autre utilisateur possède déjà cette carte."
     },
     "new_pin_not_accepted": {
-      "message": "Le nouveau code PIN de l'utilisateur {user_id} a été enregistré, mais la centrale ne l'accepte pas à la connexion : la clé enregistrée est fausse, le code de l'utilisateur est donc inconnu. Définissez un nouveau code sur la page web de la centrale et réactivez la gestion des PIN."
+      "message": "Le nouveau code de l'utilisateur {user_id} a été enregistré, mais la centrale ne l'accepte pas à la connexion : le code de l'utilisateur est donc inconnu. Définissez un nouveau code sur la page web de la centrale."
+    },
+    "pin_check_not_valid_now": {
+      "message": "La centrale ne peut pas vérifier le code de l'utilisateur {user_id} aujourd'hui : l'utilisateur est hors de sa période de validité (le premier et le dernier jour comptent comme hors période). Rien n'a été modifié. Modifiez d'abord les dates."
+    },
+    "pin_check_failed": {
+      "message": "La centrale n'a pas répondu à la vérification du code de l'utilisateur {user_id}. Rien n'a été modifié. Réessayez."
+    },
+    "current_pin_needed": {
+      "message": "Saisissez le code actuel de l'utilisateur {user_id}, ou autorisez d'abord le changement de code sans le code actuel pour cet utilisateur."
     }
   },
   "options": {
@@ -874,11 +880,11 @@
         },
         "pin": {
           "name": "Code actuel",
-          "description": "Code actuel de l'utilisateur (4 à 8 chiffres)."
+          "description": "Le code actuel de l'utilisateur (vérifié par la centrale)."
         }
       },
-      "name": "Activer la gestion du code",
-      "description": "Permet à Home Assistant de changer le code de ce numéro d'utilisateur sans le code actuel. Le consentement vaut pour le numéro, pas pour la personne : il reste après la suppression de l'utilisateur, un nouvel utilisateur sur ce numéro est donc aussi géré. Indiquez le code actuel de l'utilisateur sur ce numéro : sa clé est calculée et enregistrée dans le stockage privé de Home Assistant (jamais dans les journaux ou attributs). Le code ne peut pas être vérifié via FlexC ; la clé est confirmée quand l'utilisateur se connecte au clavier avec un code défini par Home Assistant."
+      "name": "Autoriser le changement de code sans le code actuel",
+      "description": "Saisissez une fois le code actuel de l'utilisateur. La centrale le vérifie, et Home Assistant enregistre une clé pour le numéro d'utilisateur (jamais le code). Ensuite, le code peut être changé avec le seul nouveau code, par exemple un nouveau code invité à chaque réservation."
     },
     "disable_pin_management": {
       "fields": {
@@ -891,8 +897,8 @@
           "description": "Numéro de l'utilisateur dans la centrale."
         }
       },
-      "name": "Désactiver la gestion du code",
-      "description": "Oublie la clé enregistrée de ce numéro d'utilisateur. Changer son code demande alors à nouveau le code actuel."
+      "name": "Exiger le code actuel pour changer de code",
+      "description": "Home Assistant oublie la clé de l'utilisateur ; ensuite, un changement de code exige le code actuel. Le code dans la centrale ne change pas."
     },
     "get_activity": {
       "name": "Lire l'activité",

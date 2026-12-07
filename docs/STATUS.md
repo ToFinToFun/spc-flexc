@@ -47,7 +47,7 @@ The panel's Command Profile lists 105 FlexC commands.
 - Mapping Gates: read and control.
 - System alerts: inhibit/isolate per alert, clear alerts, silence bells,
   ATP test call.
-- Users: list, edit, add, delete, PIN change, PIN management, cards, unknown
+- Users: list, edit, add, delete, PIN change (current PIN checked by the panel), PIN change without the current PIN, cards, unknown
   cards, user status, user profiles.
 - Calendars: read, edit, week types, add/delete, exception days.
 - Logs: system, access per door, zone, wireless, FlexC ATS/ATP.

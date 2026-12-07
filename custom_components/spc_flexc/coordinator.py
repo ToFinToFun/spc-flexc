@@ -1036,7 +1036,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         self.async_set_updated_data(self.state)
 
     async def async_restore_pin_keys(self) -> None:
-        """Load the stored PIN keys (best effort)."""
+        """Load the stored PIN keys (best effort).
+
+        Only keys the panel has checked are kept; a key stored before the
+        panel could check PINs ("confirmed" missing or false) is dropped.
+        """
         try:
             saved = await self._pin_key_store.async_load()
         except Exception:
@@ -1044,17 +1048,20 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             return
         if not isinstance(saved, dict):
             return
+        dropped = False
         for raw_id, value in saved.items():
             user_id = _int_value(raw_id)
             if user_id is None or not isinstance(value, dict):
                 continue
             key = value.get("key")
-            if isinstance(key, str) and len(key) == 8:
-                self._pin_keys[user_id] = {
-                    "key": key,
-                    "confirmed": bool(value.get("confirmed")),
-                    "pending": bool(value.get("pending")),
-                }
+            if not (isinstance(key, str) and len(key) == 8):
+                continue
+            if "confirmed" in value and not value["confirmed"]:
+                dropped = True
+                continue
+            self._pin_keys[user_id] = {"key": key}
+        if dropped:
+            self._store_pin_keys()
 
     def _save_pin_keys(self) -> dict[str, dict[str, Any]]:
         return {str(user_id): dict(value) for user_id, value in self._pin_keys.items()}
@@ -1062,106 +1069,93 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
     def _store_pin_keys(self) -> None:
         self._pin_key_store.async_delay_save(self._save_pin_keys, 1)
 
-    def pin_managed_numbers(self) -> dict[int, str]:
-        """User numbers whose PIN HA may manage, with their status.
+    def pin_managed_numbers(self) -> list[int]:
+        """User numbers whose PIN can be changed without the current PIN.
 
-        The consent belongs to the user number, not to the person: it stays
-        when the user is deleted, so the next user on that number is managed
-        too.
+        The key belongs to the user number, not to the person: it stays when
+        the user is deleted, so a new user on that number can be added with
+        a PIN.
         """
-        return {
-            user_id: "confirmed" if entry["confirmed"] else "unconfirmed"
-            for user_id, entry in sorted(self._pin_keys.items())
-        }
+        return sorted(self._pin_keys)
 
-    def pin_management(self, user_id: int) -> str | None:
-        """Return the state of a user's PIN key, or None (not managed by HA).
-
-        "confirmed": a PIN set from here has been used. "pending": a PIN was
-        set from here and waits to be used. "unconfirmed": the key was learnt
-        from the PIN the owner gave and is unchecked until a PIN set from here
-        has been used (a wrong PIN given would give a wrong key).
-        """
-        entry = self._pin_keys.get(user_id)
-        if entry is None:
-            return None
-        if entry["confirmed"]:
-            return "confirmed"
-        return "pending" if entry.get("pending") else "unconfirmed"
+    def pin_management(self, user_id: int) -> bool:
+        """Whether the user's PIN can be changed without the current PIN."""
+        return user_id in self._pin_keys
 
     async def async_enable_pin_management(self, user_id: int, pin: str) -> None:
-        """Learn and store a user's PIN key from its current PIN (owner's consent).
+        """Allow PIN changes without the current PIN: store the user's key.
 
-        The PIN cannot be checked over FlexC, so a wrong PIN gives a wrong
-        key. The key stays unconfirmed until a PIN that Home Assistant set has
-        been used: a keypad login, or a granted entry or exit at a door by a
-        user without a card.
+        The panel must accept ``pin`` as the user's PIN first; otherwise
+        nothing is stored. Only the key derived from it is stored, never
+        the PIN.
         """
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_record_locked(user_id)
+            await self._async_require_pin_locked(user_id, record, pin)
             key = pin_key(record.get("PIN", ""), pin)
-            accepted = await self._async_panel_accepts_pin_locked(record, pin)
             del record
-        if accepted is False:
-            raise RefusedValueError("current_pin_wrong", {"user_id": str(user_id)})
-        self._pin_keys[user_id] = {
-            "key": key,
-            "confirmed": accepted is True,
-            "pending": False,
-        }
+        self._pin_keys[user_id] = {"key": key}
         del key
         self._store_pin_keys()
-        _LOGGER.info("SPC user %d: PIN management enabled", user_id)
+        _LOGGER.info("SPC user %d: PIN change without the current PIN allowed", user_id)
         self.async_set_updated_data(self.state)
 
     async def async_disable_pin_management(self, user_id: int) -> None:
-        """Forget a user's stored PIN key."""
+        """Require the current PIN again: forget the user's stored key."""
         if self._pin_keys.pop(user_id, None) is not None:
             self._store_pin_keys()
-            _LOGGER.info("SPC user %d: PIN management disabled", user_id)
+            _LOGGER.info("SPC user %d: the current PIN is required again", user_id)
         self.async_set_updated_data(self.state)
 
-    async def _async_panel_accepts_pin_locked(
+    async def _async_panel_check_pin_locked(
         self, record: dict[str, str], pin: str
-    ) -> bool | None:
+    ) -> str:
         """Ask the panel whether ``pin`` is the user's PIN (call with the lock).
 
         FlexC logs in once as the user, with its name and the PIN as the
         password (checked 2026-12-07): a wrong PIN answers 54; the right PIN
         answers 65 when the user's profile has no FlexC right, or the user.
-        A user outside its validity dates answers 54 even with the right PIN,
-        so then (and on the first and last day) nothing can be told: None.
-        The PIN is not logged.
+        A user outside its validity dates answers 54 even with the right PIN.
+
+        Returns "right", "wrong", "not_valid_now" (outside the validity
+        dates, the first and last day included, so the panel can't tell) or
+        "unknown" (no answer). The PIN is not logged.
         """
         today = dt_util.now().date()
         start = spc_date(record.get("START_DATE"))
         end = spc_date(record.get("END_DATE"))
+        if (start and today <= start) or (end and today >= end):
+            return "not_valid_now"
         name = record.get("NAME") or ""
-        if not name or (start and today <= start) or (end and today >= end):
-            return None
+        if not name:
+            return "unknown"
         try:
             response = await self.client.async_send_flexml(
                 build_verify_user_command(name, pin)
             )
             login = parse_verify_user(response)
         except FlexMLReplyError as err:
-            return {"65": True, "54": False}.get(str(err.code))
+            return {"65": "right", "54": "wrong"}.get(str(err.code), "unknown")
         except (FlexCError, FlexMLError):
-            return None
+            return "unknown"
         if str(login["user_id"]) == record.get("USER_ID"):
-            return True
-        return None
+            return "right"
+        return "unknown"
 
-    def _confirm_key(self, user_id: int, key: str) -> None:
-        """Store a key the panel has proven, for a user with PIN management."""
-        entry = self._pin_keys.get(user_id)
-        if entry is None:
-            return
-        if entry != {"key": key, "confirmed": True, "pending": False}:
-            self._pin_keys[user_id] = {"key": key, "confirmed": True, "pending": False}
-            self._store_pin_keys()
-            _LOGGER.info("SPC user %d: PIN key confirmed by the panel", user_id)
+    async def _async_require_pin_locked(
+        self, user_id: int, record: dict[str, str], pin: str
+    ) -> None:
+        """Refuse unless the panel accepts ``pin`` as the user's current PIN."""
+        result = await self._async_panel_check_pin_locked(record, pin)
+        if result != "right":
+            raise RefusedValueError(
+                {
+                    "wrong": "current_pin_wrong",
+                    "not_valid_now": "pin_check_not_valid_now",
+                }.get(result, "pin_check_failed"),
+                {"user_id": str(user_id)},
+            )
 
     def _check_pin_length(self, pin: str) -> None:
         """Refuse a new PIN whose length is not the panel's PIN length.
@@ -1176,104 +1170,48 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if length is not None and 4 <= length <= 8 and len(pin) != length:
             raise RefusedValueError("pin_length", {"length": str(length)})
 
-    def _key_for(
-        self, user_id: int, record: dict[str, str], current_pin: str | None
-    ) -> str:
-        entry = self._pin_keys.get(user_id)
-        if current_pin is not None:
-            key = pin_key(record.get("PIN", ""), current_pin)
-            if entry is None:
-                # Nothing to check against: a wrong current PIN gives a
-                # wrong key, and the panel then stores a PIN nobody knows.
-                _LOGGER.warning(
-                    "SPC user %d: the current PIN given cannot be checked, "
-                    "since PIN management is not enabled for this user",
-                    user_id,
-                )
-                return key
-            if key != entry["key"]:
-                raise RefusedValueError(
-                    "current_pin_wrong"
-                    if entry["confirmed"]
-                    else "current_pin_mismatch_unconfirmed",
-                    {"user_id": str(user_id)},
-                )
-            return key
-        if entry is None:
-            raise ValueError(
-                f"User {user_id}: give the current PIN, or enable PIN management first"
-            )
-        return str(entry["key"])
-
-    def _mark_pin_set(self, user_id: int) -> None:
-        entry = self._pin_keys.get(user_id)
-        if entry is not None and not entry["confirmed"]:
-            entry["pending"] = True
-            self._store_pin_keys()
-
-    def _confirm_pin_from_event(
-        self, event_id: int | None, user_id: int | None
+    async def _async_check_new_pin_locked(
+        self, user_id: int, record: dict[str, str], pin: str
     ) -> None:
-        """Confirm a PIN key when an event shows the user's PIN was used.
+        """After a PIN was set: the panel must take it, when it can tell.
 
-        4003: logged in at a keypad. 3000/3002: entry or exit granted at a
-        door, which proves the PIN only for a user without a card. A guest's
-        profile often has no areas, and then a keypad login sends no 4003
-        (owner 2026-11-14), so the door is the usual way.
+        With a checked key this cannot fail; it is the last guard against a
+        PIN nobody knows.
         """
-        if event_id == 4003:
-            self._confirm_pin_key(user_id)
-        elif event_id in (3000, 3002) and user_id is not None:
-            user = self.state.users.get(user_id)
-            if user is not None and not getattr(user, "has_card", True):
-                self._confirm_pin_key(user_id)
-
-    def _confirm_pin_key(self, user_id: int | None) -> None:
-        """A user logged in at a keypad: confirm its key if HA set its PIN."""
-        if user_id is None:
-            return
-        entry = self._pin_keys.get(user_id)
-        if entry is not None and entry["pending"] and not entry["confirmed"]:
-            entry["confirmed"] = True
-            entry["pending"] = False
-            self._store_pin_keys()
-            _LOGGER.info("SPC user %d: PIN key confirmed", user_id)
+        if await self._async_panel_check_pin_locked(record, pin) == "wrong":
+            raise RefusedValueError("new_pin_not_accepted", {"user_id": str(user_id)})
 
     async def async_set_pin(
         self, user_id: int, new_pin: str, current_pin: str | None = None
     ) -> None:
         """Change a user's PIN (EDIT_USER + SAVE_CONFIG, sent once).
 
-        Uses the current PIN when given, otherwise the stored key (PIN
-        management). The PINs, the key and the record only live in memory
-        during the call and are never logged. The stored PIN is read back.
+        With the current PIN, the panel must accept it first. Without it,
+        the stored key is used (PIN change without the current PIN allowed).
+        The PINs, the key and the record only live in memory during the call
+        and are never logged. The new PIN is read back and must log in.
         """
         self._check_pin_length(new_pin)
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_record_locked(user_id)
-            key: str | None = None
             if current_pin is not None:
-                accepted = await self._async_panel_accepts_pin_locked(
-                    record, current_pin
-                )
-                if accepted is False:
-                    raise RefusedValueError(
-                        "current_pin_wrong", {"user_id": str(user_id)}
-                    )
-                if accepted:
-                    # The panel proved the current PIN, so this key is right
-                    # (even if a stored, unconfirmed key says otherwise).
-                    key = pin_key(record.get("PIN", ""), current_pin)
-                    self._confirm_key(user_id, key)
-            if key is None:
-                key = self._key_for(user_id, record, current_pin)
+                await self._async_require_pin_locked(user_id, record, current_pin)
+                key = pin_key(record.get("PIN", ""), current_pin)
+                if user_id in self._pin_keys and self._pin_keys[user_id]["key"] != key:
+                    # Cannot happen with a checked key; keep the proven one.
+                    self._pin_keys[user_id] = {"key": key}
+                    self._store_pin_keys()
+            elif user_id in self._pin_keys:
+                key = str(self._pin_keys[user_id]["key"])
+            else:
+                raise RefusedValueError("current_pin_needed", {"user_id": str(user_id)})
             expected = encode_pin(key, new_pin)
             updated = {**record, "PIN": expected}
             command = build_edit_user_command(
                 updated, self.client.command_username, self.client.command_password
             )
-            del record, updated
+            del record, updated, key
             response = await self.client.async_send_flexml(command)
             del command
             with _user_refusal_as_message():
@@ -1281,23 +1219,15 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             await self._async_save_config_locked()
             check = await self._async_read_user_record_locked(user_id)
             ok = check.get("PIN", "").upper() == expected
-            works = (
-                await self._async_panel_accepts_pin_locked(check, new_pin)
-                if ok
-                else None
-            )
-            del check, expected
-            await self._async_read_users_locked(force=True)
+            del expected
+            try:
+                if ok:
+                    await self._async_check_new_pin_locked(user_id, check, new_pin)
+            finally:
+                del check
+                await self._async_read_users_locked(force=True)
         if not ok:
             raise FlexMLError(f"PIN of user {user_id} did not read back as set")
-        if works is False:
-            # Saved, but the panel does not take the new PIN: the key was
-            # wrong, and the user's PIN is now one nobody knows.
-            raise RefusedValueError("new_pin_not_accepted", {"user_id": str(user_id)})
-        if works:
-            self._confirm_key(user_id, key)
-        else:
-            self._mark_pin_set(user_id)
         _LOGGER.info("SPC user %d PIN changed", user_id)
         self.async_set_updated_data(self.state)
 
@@ -1321,7 +1251,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if entry is None:
             raise ValueError(
                 f"User {user_id}: no PIN key stored; create the user once in the "
-                "panel and enable PIN management for it"
+                "panel and allow PIN changes without the current PIN for it"
             )
         self._check_pin_length(pin)
         with _user_refusal_as_message():
@@ -1343,16 +1273,12 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             )
         async with self._client_operation_lock:
             record = await self._async_read_user_record_locked(user_id)
-            works = await self._async_panel_accepts_pin_locked(record, pin)
-            del record
-            await self._async_read_users_locked(force=True)
-        self.async_set_updated_data(self.state)
-        if works is False:
-            raise RefusedValueError("new_pin_not_accepted", {"user_id": str(user_id)})
-        if works:
-            self._confirm_key(user_id, str(entry["key"]))
-        else:
-            self._mark_pin_set(user_id)
+            try:
+                await self._async_check_new_pin_locked(user_id, record, pin)
+            finally:
+                del record
+                await self._async_read_users_locked(force=True)
+                self.async_set_updated_data(self.state)
 
     async def async_delete_user(self, user_id: int) -> None:
         """Delete a user (DELETE_USER, sent once). UNTESTED on a panel."""
@@ -3356,7 +3282,6 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 return None
 
         event_id = _number("EV_ID")
-        self._confirm_pin_from_event(event_id, _number("USER_ID"))
         area_id = _number("AREA_ID")
         zone_id = _number("ZONE_ID")
         if event_id is not None:

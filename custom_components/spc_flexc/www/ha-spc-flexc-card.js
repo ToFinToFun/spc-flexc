@@ -7035,18 +7035,15 @@ const SPC_USERS_TEXT = {
     language: "Språk", systemLanguage: "Systemspråk", newPin: "Ny PIN", changePin: "Byt PIN",
     currentPin: "Nuvarande PIN",
     pinTitle: "PIN-kod",
-    pinStates: { off: "Inte sparad i HA", unconfirmed: "Sparad – inte kontrollerad", pending: "Ny kod satt – väntar på prov", confirmed: "Kontrollerad" },
-    pinWhat: "Centralen visar aldrig koder. För att byta en kod behöver HA användarens nuvarande kod. Med Kom ihåg sparar HA en nyckel (inte koden), så nästa gång räcker den nya koden, till exempel vid gästbyte. HA visar aldrig koden.",
-    pinRemember: "Kom ihåg i HA – nästa gång räcker den nya koden",
-    pinUnconfirmed: "HA kan inte se om den nuvarande koden du angav var rätt. Byt koden (samma kod går bra) och slå den vid en dörr som användaren har tillgång till.",
-    pinPending: "Den nya koden är skriven till centralen. Slå den vid en dörr som användaren har tillgång till (eller på knappsatsen om användaren har områden). Öppnar dörren är allt rätt.",
-    pinPendingDenied: "Nekar dörren koden var den nuvarande kod du angav fel: sätt användarens kod på centralen och byt den sedan här med den koden som nuvarande.",
-    pinConfirmed: "Skriv en ny kod och tryck Byt PIN. Den gamla koden slutar gälla direkt.",
-    pinForget: "Glöm i HA", pinForgetNote: "HA glömmer nyckeln. Koden i centralen ändras inte.",
+    pinStates: { off: "Kodbyte kräver nuvarande kod", on: "Kodbyte utan nuvarande kod" },
+    pinWhat: "Ange nuvarande och ny kod. Centralen kontrollerar den nuvarande koden; är den fel ändras inget. Kryssa i rutan för att nästa gång bara behöva den nya koden, till exempel vid gästbyte. HA sparar då en nyckel, aldrig koden.",
+    pinRemember: "Tillåt kodbyte utan nuvarande kod",
+    pinOn: "Skriv en ny kod och tryck Byt PIN. Den gamla koden slutar gälla direkt.",
+    pinForget: "Kräv nuvarande kod", pinForgetNote: "HA glömmer nyckeln. Koden i centralen ändras inte.",
     pinNeedCurrent: "Skriv användarens nuvarande kod.", pinNeedNew: "Skriv den nya koden.",
     pinSaveNote: "Spara ovan gäller namn, datum, kort och språk – inte koden.",
-    pinDone: { set_pin: "Ny kod skriven till centralen.", enable_pin_management: "Sparad i HA.", disable_pin_management: "HA har glömt nyckeln." },
-    noFreeNumbers: "Inga lediga användarnummer med PIN-nyckel. Skapa användaren en gång på centralen och slå på PIN-hantering för numret, så kan det sedan återanvändas här.",
+    pinDone: { set_pin: "Ny kod skriven till centralen och kontrollerad.", enable_pin_management: "Kodbyte utan nuvarande kod är tillåtet.", disable_pin_management: "Kodbyte kräver nu nuvarande kod." },
+    noFreeNumbers: "Inga lediga användarnummer med sparad nyckel. Skapa användaren en gång på centralen och tillåt kodbyte utan nuvarande kod för numret, så kan det sedan återanvändas här.",
     userNumber: "Användarnummer", done: "Klart", none: "–", missing: "Sensorn {entity} saknas.",
     options: {
       card_blocked: "Spärra kort", extended_time: "Förlängd tid", pin_bypass: "PIN förbikoppling",
@@ -7063,18 +7060,15 @@ const SPC_USERS_TEXT = {
     language: "Language", systemLanguage: "System language", newPin: "New PIN", changePin: "Change PIN",
     currentPin: "Current PIN",
     pinTitle: "PIN code",
-    pinStates: { off: "Not stored in HA", unconfirmed: "Stored – not checked", pending: "New code set – waiting for a try", confirmed: "Checked" },
-    pinWhat: "The panel never shows codes. To change a code Home Assistant needs the user's current code. With Remember, Home Assistant stores a key (not the code), so next time the new code is enough, for example when guests change. Home Assistant never shows the code.",
-    pinRemember: "Remember in HA – next time the new code is enough",
-    pinUnconfirmed: "Home Assistant cannot see whether the current code you gave was right. Change the code (the same code is fine) and use it at a door the user has access to.",
-    pinPending: "The new code is written to the panel. Use it at a door the user has access to (or on a keypad if the user has areas). If the door opens, all is right.",
-    pinPendingDenied: "If the door refuses the code, the current code you gave was wrong: set the user's code on the panel, then change it here with that code as current.",
-    pinConfirmed: "Enter a new code and press Change PIN. The old code stops working at once.",
-    pinForget: "Forget in HA", pinForgetNote: "Home Assistant forgets the key. The code on the panel does not change.",
+    pinStates: { off: "PIN change needs the current PIN", on: "PIN change without the current PIN" },
+    pinWhat: "Enter the current and the new PIN. The panel checks the current PIN; if it is wrong, nothing changes. Tick the box to need only the new PIN next time, for example when guests change. Home Assistant then stores a key, never the PIN.",
+    pinRemember: "Allow PIN change without the current PIN",
+    pinOn: "Enter a new PIN and press Change PIN. The old PIN stops working at once.",
+    pinForget: "Require the current PIN", pinForgetNote: "Home Assistant forgets the key. The PIN on the panel does not change.",
     pinNeedCurrent: "Enter the user's current code.", pinNeedNew: "Enter the new code.",
     pinSaveNote: "Save above is for name, dates, card and language – not the code.",
-    pinDone: { set_pin: "New code written to the panel.", enable_pin_management: "Stored in HA.", disable_pin_management: "Home Assistant forgot the key." },
-    noFreeNumbers: "No free user numbers with a PIN key. Create the user once on the panel and enable PIN management for the number; it can then be reused here.",
+    pinDone: { set_pin: "New PIN written to the panel and checked.", enable_pin_management: "PIN change without the current PIN is allowed.", disable_pin_management: "PIN change now needs the current PIN." },
+    noFreeNumbers: "No free user numbers with a stored key. Create the user once on the panel and allow PIN change without the current PIN for the number; it can then be reused here.",
     userNumber: "User number", done: "Done", none: "–", missing: "The sensor {entity} is missing.",
     options: {
       card_blocked: "Block card", extended_time: "Extended time", pin_bypass: "PIN bypass",
@@ -7151,7 +7145,7 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
         spcEl("td", {}, [(user.profiles || []).map((p) => this._profileName(p)).join(", ")]),
         spcEl("td", {}, [valid]),
         spcEl("td", {}, [user.card_number || this._t("none")]),
-        spcEl("td", {}, [user.pin_managed === "confirmed" ? "✓" : user.pin_managed ? "…" : ""]),
+        spcEl("td", {}, [user.pin_managed ? "✓" : ""]),
       ]);
       table.append(row);
     }
@@ -7285,8 +7279,8 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
   // The PIN code in its own box: what PIN management is, its state, and
   // what to do next (owner 2026-11-14: "fattar inte").
   _pinSection(user) {
-    const state = user.pin_managed || "off";
-    const tone = { off: "", unconfirmed: "pin-warn", pending: "pin-warn", confirmed: "pin-ok" }[state];
+    const state = user.pin_managed ? "on" : "off";
+    const tone = { off: "", on: "pin-ok" }[state];
     const box = spcEl("div", { className: "pin-box" }, [
       spcEl("div", { className: "pin-head" }, [
         spcEl("span", { className: "pin-title" }, [this._t("pinTitle")]),
@@ -7298,10 +7292,8 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
     const remembered = state !== "off";
     const current = remembered ? null : field();
     const fresh = field();
-    const remember = remembered ? null : spcEl("input", { type: "checkbox", checked: true });
-    if (!remembered) note("pinWhat");
-    else note({ unconfirmed: "pinUnconfirmed", pending: "pinPending", confirmed: "pinConfirmed" }[state]);
-    if (state === "pending") note("pinPendingDenied");
+    const remember = remembered ? null : spcEl("input", { type: "checkbox", checked: false });
+    note(remembered ? "pinOn" : "pinWhat");
     if (current) box.append(spcEl("div", { className: "rowline" }, [this._t("currentPin"), current]));
     box.append(spcEl("div", { className: "rowline" }, [this._t("newPin"), fresh]));
     if (remember) box.append(spcEl("label", { className: "rowline" }, [remember, this._t("pinRemember")]));
@@ -7361,8 +7353,8 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
     const form = spcEl("div", { className: "form" });
     form.append(spcEl("h3", {}, [this._t("add")]));
     const used = new Set(this._users().map((u) => String(u.user_id)));
-    const free = Object.keys(this._attr(this._config.users_entity, "pin_managed_numbers", {}))
-      .filter((n) => !used.has(n)).sort((a, b) => a - b);
+    const free = this._attr(this._config.users_entity, "pin_managed_numbers", [])
+      .map(String).filter((n) => !used.has(n)).sort((a, b) => a - b);
     if (!free.length) {
       form.append(spcEl("div", { className: "note" }, [this._t("noFreeNumbers")]));
       form.append(spcEl("div", { className: "rowline" }, [spcEl("button", { onclick: () => this._close() }, [this._t("close")])]));

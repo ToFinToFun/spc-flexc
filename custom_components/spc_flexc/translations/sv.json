@@ -567,16 +567,22 @@
       "message": "Centralen använder PIN-koder med {length} siffror. Ange en kod med {length} siffror."
     },
     "current_pin_wrong": {
-      "message": "Den nuvarande PIN-koden för användare {user_id} är fel. Inget ändrades."
-    },
-    "current_pin_mismatch_unconfirmed": {
-      "message": "Den nuvarande PIN-koden för användare {user_id} stämmer inte med koden som angavs när PIN-hanteringen slogs på. Inget ändrades. Om den koden var fel: stäng av PIN-hanteringen och slå på den igen med rätt kod."
+      "message": "Fel PIN-kod: centralen godtar inte koden för användare {user_id}. Inget ändrades."
     },
     "duplicate_card": {
       "message": "Dubblett av kortnummer: en annan användare har redan det här kortet."
     },
     "new_pin_not_accepted": {
-      "message": "Den nya PIN-koden för användare {user_id} sparades, men centralen godtar den inte vid inloggning: den sparade nyckeln är fel, så användarens kod är nu okänd. Sätt en ny kod på centralens webbsida och slå på PIN-hanteringen igen."
+      "message": "Den nya koden för användare {user_id} sparades, men centralen godtar den inte vid inloggning, så användarens kod är nu okänd. Sätt en ny kod på centralens webbsida."
+    },
+    "pin_check_not_valid_now": {
+      "message": "Centralen kan inte kontrollera koden för användare {user_id} i dag: användaren är utanför sin giltighetstid (första och sista dagen räknas som utanför). Inget ändrades. Ändra datumen först."
+    },
+    "pin_check_failed": {
+      "message": "Centralen svarade inte på kontrollen av koden för användare {user_id}. Inget ändrades. Försök igen."
+    },
+    "current_pin_needed": {
+      "message": "Ange den nuvarande koden för användare {user_id}, eller tillåt först kodbyte utan nuvarande kod för användaren."
     }
   },
   "options": {
@@ -979,11 +985,11 @@
         },
         "pin": {
           "name": "Nuvarande PIN",
-          "description": "Användarens kod nu (4–8 siffror)."
+          "description": "Användarens kod nu (kontrolleras av centralen)."
         }
       },
-      "name": "Slå på PIN-hantering",
-      "description": "Låter Home Assistant byta koden på detta användarnummer utan nuvarande kod. Medgivandet gäller numret, inte personen: det finns kvar när användaren tas bort, så en ny användare på samma nummer hanteras också. Ange nuvarande kod för användaren på numret: nyckeln räknas fram och sparas i Home Assistants privata lagring (aldrig i loggar eller attribut). Koden kan inte kontrolleras via FlexC, så en fel kod ger en fel nyckel; nyckeln bekräftas när användaren loggar in på en knappsats med en kod som Home Assistant har satt."
+      "name": "Tillåt kodbyte utan nuvarande kod",
+      "description": "Ange användarens nuvarande kod en gång. Centralen kontrollerar den, och HA sparar en nyckel för användarnumret (aldrig koden). Därefter kan användarens kod bytas med bara den nya koden, till exempel en ny gästkod inför varje bokning."
     },
     "disable_pin_management": {
       "fields": {
@@ -996,8 +1002,8 @@
           "description": "Användarnummer i centralen."
         }
       },
-      "name": "Slå av PIN-hantering",
-      "description": "Glömmer den sparade nyckeln för detta användarnummer. Att byta kod på det kräver då nuvarande kod igen."
+      "name": "Kräv nuvarande kod vid kodbyte",
+      "description": "HA glömmer användarens nyckel; därefter kräver ett kodbyte den nuvarande koden. Koden i centralen ändras inte."
     },
     "get_activity": {
       "name": "Läs aktivitet",

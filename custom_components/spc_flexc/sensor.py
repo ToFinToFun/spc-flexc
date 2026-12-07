@@ -414,10 +414,8 @@ class SpcUsersSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return {
-            "pin_managed_numbers": {
-                str(number): status
-                for number, status in self.coordinator.pin_managed_numbers().items()
-            },
+            # User numbers whose PIN can be changed without the current PIN.
+            "pin_managed_numbers": self.coordinator.pin_managed_numbers(),
             "users": [
                 {
                     "user_id": user.user_id,

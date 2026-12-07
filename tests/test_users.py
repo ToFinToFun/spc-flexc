@@ -1,6 +1,7 @@
 """Panel users: no secrets in state, read-modify-write EDIT_USER, services."""
 
 import asyncio
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -92,17 +93,16 @@ def _coordinator() -> MagicMock:
     coordinator._async_save_config_locked = AsyncMock()
     coordinator._pin_keys = {}
     coordinator._store_pin_keys = MagicMock()
-    coordinator._key_for = lambda *a: SpcFlexCCoordinator._key_for(coordinator, *a)
-    coordinator._mark_pin_set = lambda uid: SpcFlexCCoordinator._mark_pin_set(
-        coordinator, uid
+    # The panel's PIN check (a login as the user); "right" unless a test says.
+    coordinator._async_panel_check_pin_locked = AsyncMock(return_value="right")
+    coordinator._async_require_pin_locked = partial(
+        SpcFlexCCoordinator._async_require_pin_locked, coordinator
     )
-    # The panel's own PIN check: None = it cannot tell (e.g. user not valid now).
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=None)
-    coordinator._confirm_key = lambda uid, key: SpcFlexCCoordinator._confirm_key(
-        coordinator, uid, key
+    coordinator._async_check_new_pin_locked = partial(
+        SpcFlexCCoordinator._async_check_new_pin_locked, coordinator
     )
-    coordinator._check_pin_length = lambda pin: SpcFlexCCoordinator._check_pin_length(
-        coordinator, pin
+    coordinator._check_pin_length = partial(
+        SpcFlexCCoordinator._check_pin_length, coordinator
     )
     return coordinator
 
@@ -211,95 +211,16 @@ def test_pin_key_and_encode() -> None:
     assert encode_pin("12345678", "0065") == "12345639"
 
 
-@pytest.mark.asyncio
-async def test_pin_management_lifecycle() -> None:
-    coordinator = _coordinator()
-    record = parse_user_records(REPLY)[0] | {"PIN": "5A5A1779"}
-    coordinator._async_read_user_record_locked = AsyncMock(return_value=dict(record))
-    await SpcFlexCCoordinator.async_enable_pin_management(coordinator, 7, "1357")
-    assert coordinator._pin_keys[7] == {
-        "key": "5A5A1234",
-        "confirmed": False,
-        "pending": False,
-    }
-    assert SpcFlexCCoordinator.pin_management(coordinator, 7) == "unconfirmed"
-    # A keypad login before HA set a PIN proves nothing.
-    SpcFlexCCoordinator._confirm_pin_key(coordinator, 7)
-    assert coordinator._pin_keys[7]["confirmed"] is False
-    # set_pin without the current PIN uses the stored key.
-    coordinator._async_read_user_record_locked = AsyncMock(
-        side_effect=[dict(record), record | {"PIN": "5A5A1230"}]
-    )
-    coordinator.client.async_send_flexml = AsyncMock(
-        return_value='<FLEXML_REPLY VER="1.0"><REPLY_EDIT_USER RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
-    )
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
-    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
-    assert coordinator._pin_keys[7]["pending"] is True
-    assert SpcFlexCCoordinator.pin_management(coordinator, 7) == "pending"
-    SpcFlexCCoordinator._confirm_pin_key(coordinator, 7)
-    assert SpcFlexCCoordinator.pin_management(coordinator, 7) == "confirmed"
-    assert SpcFlexCCoordinator.pin_managed_numbers(coordinator) == {7: "confirmed"}
-    await SpcFlexCCoordinator.async_disable_pin_management(coordinator, 7)
-    assert SpcFlexCCoordinator.pin_management(coordinator, 7) is None
-
-
-@pytest.mark.asyncio
-async def test_set_pin_without_key_or_current_pin_is_refused() -> None:
-    coordinator = _coordinator()
-    coordinator._async_read_user_record_locked = AsyncMock(
-        return_value=parse_user_records(REPLY)[0]
-    )
-    with pytest.raises(ValueError):
-        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
-
-
-@pytest.mark.asyncio
-async def test_add_user_needs_a_stored_key() -> None:
-    coordinator = _coordinator()
-    with pytest.raises(ValueError):
-        await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
-    coordinator._pin_keys[65] = {"key": "12345678", "confirmed": True, "pending": False}
-    coordinator._async_send_panel_command = AsyncMock()
-    await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
-    command = coordinator._async_send_panel_command.call_args.args[0]
-    assert 'PIN="12345639"' in command
-    assert coordinator._async_send_panel_command.call_args.kwargs == {"save": True}
-
-
-def test_pin_confirmed_by_door_entry_only_without_a_card() -> None:
-    """A guest without areas confirms the PIN at a door (owner 2026-11-14)."""
-    from types import SimpleNamespace
-
-    coordinator = _coordinator()
-    coordinator._pin_keys = {
-        15: {"key": "x", "confirmed": False, "pending": True},
-        95: {"key": "y", "confirmed": False, "pending": True},
-    }
-    coordinator.state.users = {
-        15: SimpleNamespace(has_card=False),
-        95: SimpleNamespace(has_card=True),
-    }
-    coordinator._confirm_pin_key = lambda user_id: SpcFlexCCoordinator._confirm_pin_key(
-        coordinator, user_id
-    )
-    SpcFlexCCoordinator._confirm_pin_from_event(coordinator, 3000, 95)
-    assert coordinator._pin_keys[95]["confirmed"] is False  # may have been the card
-    SpcFlexCCoordinator._confirm_pin_from_event(coordinator, 3000, 15)
-    assert coordinator._pin_keys[15]["confirmed"] is True
-    SpcFlexCCoordinator._confirm_pin_from_event(coordinator, 4003, 95)
-    assert coordinator._pin_keys[95]["confirmed"] is True
-
-
 EDIT_OK = '<FLEXML_REPLY VER="1.0"><REPLY_EDIT_USER RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
 EDIT_59 = (
     '<FLEXML_REPLY VER="1.0"><REPLY_EDIT_USER RESULT="59" CMD_RESULT="ERROR"/>'
     "</FLEXML_REPLY>"
 )
+# User 7 with the made-up key 5A5A1234 and the PIN 1357 stored (5A5A1779).
+KEY = "5A5A1234"
 
 
 def _pin_coordinator(stored: str = "5A5A1779") -> MagicMock:
-    """User 7 with the made-up key 5A5A1234 and the PIN 1357 stored."""
     coordinator = _coordinator()
     record = parse_user_records(REPLY)[0] | {"PIN": stored}
     coordinator._async_read_user_record_locked = AsyncMock(
@@ -307,6 +228,108 @@ def _pin_coordinator(stored: str = "5A5A1779") -> MagicMock:
     )
     coordinator.client.async_send_flexml = AsyncMock(return_value=EDIT_OK)
     return coordinator
+
+
+@pytest.mark.asyncio
+async def test_allowing_pin_change_without_current_pin_needs_the_panels_ok() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    for result, translation_key in (
+        ("wrong", "current_pin_wrong"),
+        ("not_valid_now", "pin_check_not_valid_now"),
+        ("unknown", "pin_check_failed"),
+    ):
+        coordinator = _pin_coordinator()
+        coordinator._async_panel_check_pin_locked = AsyncMock(return_value=result)
+        with pytest.raises(RefusedValueError) as err:
+            await SpcFlexCCoordinator.async_enable_pin_management(
+                coordinator, 7, "1357"
+            )
+        assert err.value.translation_key == translation_key
+        assert err.value.placeholders == {"user_id": "7"}
+        assert coordinator._pin_keys == {}
+    coordinator = _pin_coordinator()
+    await SpcFlexCCoordinator.async_enable_pin_management(coordinator, 7, "1357")
+    assert coordinator._pin_keys == {7: {"key": KEY}}
+    assert SpcFlexCCoordinator.pin_management(coordinator, 7) is True
+    assert SpcFlexCCoordinator.pin_managed_numbers(coordinator) == [7]
+    await SpcFlexCCoordinator.async_disable_pin_management(coordinator, 7)
+    assert SpcFlexCCoordinator.pin_management(coordinator, 7) is False
+
+
+@pytest.mark.asyncio
+async def test_set_pin_with_the_stored_key_needs_no_current_pin() -> None:
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
+    # The new PIN must log in afterwards.
+    assert coordinator._async_panel_check_pin_locked.await_args.args[1] == "0004"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "translation_key"),
+    [
+        ("wrong", "current_pin_wrong"),
+        ("not_valid_now", "pin_check_not_valid_now"),
+        ("unknown", "pin_check_failed"),
+    ],
+)
+async def test_current_pin_must_be_accepted_by_the_panel(
+    result: str, translation_key: str
+) -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = _pin_coordinator()
+    coordinator._async_panel_check_pin_locked = AsyncMock(return_value=result)
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1358")
+    assert err.value.translation_key == translation_key
+    assert "1358" not in str(err.value) and "0004" not in str(err.value)
+    coordinator.client.async_send_flexml.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_pin_accepted_by_the_panel_sets_the_new_pin() -> None:
+    coordinator = _pin_coordinator()
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1357")
+    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
+    assert coordinator._pin_keys == {}  # nothing stored unless asked
+
+
+@pytest.mark.asyncio
+async def test_set_pin_without_key_or_current_pin_is_refused() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = _pin_coordinator()
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    assert err.value.translation_key == "current_pin_needed"
+    coordinator.client.async_send_flexml.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_pin_refused_at_login_is_reported() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    coordinator._async_panel_check_pin_locked = AsyncMock(return_value="wrong")
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    assert err.value.translation_key == "new_pin_not_accepted"
+    coordinator._async_save_config_locked.assert_awaited_once()
+    coordinator._async_read_users_locked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_pin_of_a_user_not_valid_now_is_set_unchecked() -> None:
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    coordinator._async_panel_check_pin_locked = AsyncMock(return_value="not_valid_now")
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -318,7 +341,7 @@ async def test_pin_of_another_length_than_the_panel_setting_is_refused(
 
     coordinator = _pin_coordinator()
     coordinator.state.intruder_config = {"pin": "4"}
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
+    coordinator._pin_keys[7] = {"key": KEY}
     with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_set_pin(coordinator, 7, pin)
     assert err.value.translation_key == "pin_length"
@@ -331,64 +354,42 @@ async def test_pin_of_another_length_than_the_panel_setting_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_pin_length_unknown_or_matching_is_sent() -> None:
+async def test_pin_length_unknown_is_sent_as_given() -> None:
+    from custom_components.spc_flexc.flexc.users import encode_pin
+
     coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
-    coordinator.state.intruder_config = {"pin": "4"}
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
-    # Without READ_INTRUDER_CFG the PIN is sent as given (4 to 8 digits).
-    coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
+    coordinator._pin_keys[7] = {"key": KEY}
     coordinator._async_read_user_record_locked = AsyncMock(
-        side_effect=[parse_user_records(REPLY)[0], {"PIN": "5A5B3DE5"}]
+        side_effect=[
+            parse_user_records(REPLY)[0],
+            {"PIN": encode_pin(KEY, "77777"), "NAME": "Guest", "USER_ID": "7"},
+        ]
     )
     await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "77777")
-    assert 'PIN="5A5B3DE5"' in coordinator.client.async_send_flexml.call_args.args[0]
+    sent = coordinator.client.async_send_flexml.call_args.args[0]
+    assert f'PIN="{encode_pin(KEY, "77777")}"' in sent
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("confirmed", "translation_key"),
-    [(True, "current_pin_wrong"), (False, "current_pin_mismatch_unconfirmed")],
-)
-async def test_wrong_current_pin_is_caught_by_the_stored_key(
-    confirmed: bool, translation_key: str
-) -> None:
+async def test_add_user_needs_a_stored_key_and_a_pin_that_logs_in() -> None:
     from custom_components.spc_flexc.coordinator import RefusedValueError
 
-    coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {
-        "key": "5A5A1234",
-        "confirmed": confirmed,
-        "pending": False,
-    }
-    # 1358 instead of 1357: without the check the panel would store a PIN
-    # nobody knows (seen on a real panel 2026-12-06).
+    coordinator = _coordinator()
+    with pytest.raises(ValueError):
+        await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
+    coordinator._pin_keys[65] = {"key": "12345678"}
+    coordinator._async_send_panel_command = AsyncMock()
+    coordinator._async_read_user_record_locked = AsyncMock(
+        return_value=parse_user_records(REPLY)[0]
+    )
+    await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
+    command = coordinator._async_send_panel_command.call_args.args[0]
+    assert 'PIN="12345639"' in command
+    assert coordinator._async_send_panel_command.call_args.kwargs == {"save": True}
+    coordinator._async_panel_check_pin_locked = AsyncMock(return_value="wrong")
     with pytest.raises(RefusedValueError) as err:
-        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1358")
-    assert err.value.translation_key == translation_key
-    assert err.value.placeholders == {"user_id": "7"}
-    assert "1358" not in str(err.value) and "0004" not in str(err.value)
-    coordinator.client.async_send_flexml.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_right_current_pin_matches_the_stored_key() -> None:
-    coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1357")
-    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
-
-
-@pytest.mark.asyncio
-async def test_current_pin_without_stored_key_is_sent_with_a_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    coordinator = _pin_coordinator()
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1357")
-    coordinator.client.async_send_flexml.assert_awaited_once()
-    assert "cannot be checked" in caplog.text
-    assert "1357" not in caplog.text and "0004" not in caplog.text
+        await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
+    assert err.value.translation_key == "new_pin_not_accepted"
 
 
 @pytest.mark.asyncio
@@ -396,13 +397,12 @@ async def test_result_59_on_edit_user_is_invalid_pin_and_not_saved() -> None:
     from custom_components.spc_flexc.coordinator import RefusedValueError
 
     coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": True, "pending": False}
+    coordinator._pin_keys[7] = {"key": KEY}
     coordinator.client.async_send_flexml = AsyncMock(return_value=EDIT_59)
     with pytest.raises(RefusedValueError) as err:
         await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
     assert err.value.translation_key == "invalid_pin"
     coordinator._async_save_config_locked.assert_not_awaited()
-    assert coordinator._pin_keys[7]["pending"] is False
 
 
 @pytest.mark.asyncio
@@ -411,7 +411,7 @@ async def test_result_59_on_add_user_is_invalid_pin_other_codes_pass() -> None:
     from custom_components.spc_flexc.flexc.flexml import FlexMLReplyError
 
     coordinator = _coordinator()
-    coordinator._pin_keys[95] = {"key": "12345678", "confirmed": True, "pending": False}
+    coordinator._pin_keys[95] = {"key": "12345678"}
     coordinator._async_send_panel_command = AsyncMock(
         side_effect=FlexMLReplyError("REPLY_ADD_USER failed", code="59")
     )
@@ -424,6 +424,71 @@ async def test_result_59_on_add_user_is_invalid_pin_other_codes_pass() -> None:
     with pytest.raises(FlexMLReplyError) as other:
         await SpcFlexCCoordinator.async_add_user(coordinator, 95, "Guest", [6], "0065")
     assert not isinstance(other.value, RefusedValueError)
+
+
+@pytest.mark.asyncio
+async def test_unchecked_keys_stored_before_are_dropped() -> None:
+    coordinator = _coordinator()
+    coordinator._pin_key_store = MagicMock()
+    coordinator._pin_key_store.async_load = AsyncMock(
+        return_value={
+            "5": {"key": "11111111", "confirmed": False, "pending": False},
+            "15": {"key": "22222222", "confirmed": True, "pending": False},
+            "16": {"key": "33333333"},
+        }
+    )
+    await SpcFlexCCoordinator.async_restore_pin_keys(coordinator)
+    assert coordinator._pin_keys == {15: {"key": "22222222"}, 16: {"key": "33333333"}}
+    coordinator._store_pin_keys.assert_called_once()
+
+
+VERIFY_65 = (
+    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="65" '
+    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+)
+VERIFY_54 = (
+    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="54" '
+    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+)
+VERIFY_OK = (
+    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="0" '
+    'CMD_RESULT="OK"><VERIFY_USER USER_ID="7" ENGINEER="0"/>'
+    "</REPLY_VERIFY_USER_ON_PANEL></FLEXML_REPLY>"
+)
+VERIFY_17 = (
+    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="17" '
+    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "start", "end", "expected"),
+    [
+        (VERIFY_65, "0", "0", "right"),  # profile without FlexC right
+        (VERIFY_OK, "0", "0", "right"),  # profile with FlexC right
+        (VERIFY_54, "0", "0", "wrong"),
+        (VERIFY_17, "0", "0", "unknown"),
+        (VERIFY_54, "1", "2", "not_valid_now"),  # expired
+        (VERIFY_54, "99999", "0", "not_valid_now"),  # not valid yet
+    ],
+)
+async def test_panel_checks_a_pin_by_logging_in_as_the_user(
+    reply: str, start: str, end: str, expected: str
+) -> None:
+    coordinator = _coordinator()
+    coordinator.client.async_send_flexml = AsyncMock(return_value=reply)
+    record = parse_user_records(REPLY)[0] | {"START_DATE": start, "END_DATE": end}
+    result = await SpcFlexCCoordinator._async_panel_check_pin_locked(
+        coordinator, record, "1357"
+    )
+    assert result == expected
+    if start == "0":
+        sent = coordinator.client.async_send_flexml.call_args.args[0]
+        assert 'PANEL_USERNAME="Guest"' in sent
+        assert "CMD_VERIFY_USER_ON_PANEL" in sent
+    else:
+        coordinator.client.async_send_flexml.assert_not_awaited()
 
 
 def test_refused_pin_becomes_a_translated_validation_error() -> None:
@@ -457,149 +522,3 @@ async def test_result_60_on_edit_user_is_duplicate_card_and_not_saved() -> None:
     assert err.value.translation_key == "duplicate_card"
     assert "12345" not in str(err.value)
     coordinator._async_save_config_locked.assert_not_awaited()
-
-
-VERIFY_65 = (
-    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="65" '
-    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
-)
-VERIFY_54 = (
-    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="54" '
-    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
-)
-VERIFY_OK = (
-    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="0" '
-    'CMD_RESULT="OK"><VERIFY_USER USER_ID="7" ENGINEER="0"/>'
-    "</REPLY_VERIFY_USER_ON_PANEL></FLEXML_REPLY>"
-)
-VERIFY_17 = (
-    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="17" '
-    'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
-)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reply", "start", "end", "expected"),
-    [
-        (VERIFY_65, "0", "0", True),  # right PIN, profile without FlexC right
-        (VERIFY_OK, "0", "0", True),  # right PIN, profile with FlexC right
-        (VERIFY_54, "0", "0", False),  # wrong PIN
-        (VERIFY_17, "0", "0", None),
-        (VERIFY_54, "1", "2", None),  # expired: 54 even with the right PIN
-        (VERIFY_54, "99999", "0", None),  # not valid yet
-    ],
-)
-async def test_panel_checks_a_pin_by_logging_in_as_the_user(
-    reply: str, start: str, end: str, expected: bool | None
-) -> None:
-    coordinator = _coordinator()
-    coordinator.client.async_send_flexml = AsyncMock(return_value=reply)
-    record = parse_user_records(REPLY)[0] | {"START_DATE": start, "END_DATE": end}
-    result = await SpcFlexCCoordinator._async_panel_accepts_pin_locked(
-        coordinator, record, "1357"
-    )
-    assert result is expected
-    if start == "0":
-        sent = coordinator.client.async_send_flexml.call_args.args[0]
-        assert 'PANEL_USERNAME="Guest"' in sent
-        assert "CMD_VERIFY_USER_ON_PANEL" in sent
-    else:
-        coordinator.client.async_send_flexml.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_enable_pin_management_refuses_a_pin_the_panel_refuses() -> None:
-    from custom_components.spc_flexc.coordinator import RefusedValueError
-
-    coordinator = _pin_coordinator()
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=False)
-    with pytest.raises(RefusedValueError) as err:
-        await SpcFlexCCoordinator.async_enable_pin_management(coordinator, 7, "1358")
-    assert err.value.translation_key == "current_pin_wrong"
-    assert 7 not in coordinator._pin_keys
-    # Accepted by the panel: the key is confirmed at once.
-    coordinator._async_read_user_record_locked = AsyncMock(
-        return_value=parse_user_records(REPLY)[0] | {"PIN": "5A5A1779"}
-    )
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=True)
-    await SpcFlexCCoordinator.async_enable_pin_management(coordinator, 7, "1357")
-    assert coordinator._pin_keys[7] == {
-        "key": "5A5A1234",
-        "confirmed": True,
-        "pending": False,
-    }
-
-
-@pytest.mark.asyncio
-async def test_set_pin_current_pin_refused_by_the_panel_sends_nothing() -> None:
-    from custom_components.spc_flexc.coordinator import RefusedValueError
-
-    coordinator = _pin_coordinator()
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=False)
-    with pytest.raises(RefusedValueError) as err:
-        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1358")
-    assert err.value.translation_key == "current_pin_wrong"
-    coordinator.client.async_send_flexml.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_current_pin_proven_by_the_panel_replaces_a_wrong_stored_key() -> None:
-    coordinator = _pin_coordinator()
-    # A key learnt from a wrong PIN, never confirmed.
-    coordinator._pin_keys[7] = {"key": "5A5A1235", "confirmed": False, "pending": False}
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=True)
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004", "1357")
-    assert 'PIN="5A5A1230"' in coordinator.client.async_send_flexml.call_args.args[0]
-    assert coordinator._pin_keys[7] == {
-        "key": "5A5A1234",
-        "confirmed": True,
-        "pending": False,
-    }
-
-
-@pytest.mark.asyncio
-async def test_new_pin_refused_at_login_is_reported() -> None:
-    from custom_components.spc_flexc.coordinator import RefusedValueError
-
-    coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": False, "pending": False}
-    # Saved and read back, but the new PIN does not log in: the key was wrong.
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=False)
-    with pytest.raises(RefusedValueError) as err:
-        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
-    assert err.value.translation_key == "new_pin_not_accepted"
-    coordinator._async_save_config_locked.assert_awaited_once()
-    assert coordinator._pin_keys[7]["confirmed"] is False
-
-
-@pytest.mark.asyncio
-async def test_new_pin_accepted_at_login_confirms_the_key() -> None:
-    coordinator = _pin_coordinator()
-    coordinator._pin_keys[7] = {"key": "5A5A1234", "confirmed": False, "pending": False}
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=True)
-    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
-    assert coordinator._pin_keys[7]["confirmed"] is True
-
-
-@pytest.mark.asyncio
-async def test_added_user_whose_pin_does_not_log_in_is_reported() -> None:
-    from custom_components.spc_flexc.coordinator import RefusedValueError
-
-    coordinator = _coordinator()
-    coordinator._pin_keys[95] = {
-        "key": "12345678",
-        "confirmed": False,
-        "pending": False,
-    }
-    coordinator._async_send_panel_command = AsyncMock()
-    coordinator._async_read_user_record_locked = AsyncMock(
-        return_value=parse_user_records(REPLY)[0]
-    )
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=False)
-    with pytest.raises(RefusedValueError) as err:
-        await SpcFlexCCoordinator.async_add_user(coordinator, 95, "Guest", [6], "0065")
-    assert err.value.translation_key == "new_pin_not_accepted"
-    coordinator._async_panel_accepts_pin_locked = AsyncMock(return_value=True)
-    await SpcFlexCCoordinator.async_add_user(coordinator, 95, "Guest", [6], "0065")
-    assert coordinator._pin_keys[95]["confirmed"] is True

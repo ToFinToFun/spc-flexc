@@ -567,16 +567,22 @@
       "message": "The panel uses {length}-digit PIN codes. Give a PIN of {length} digits."
     },
     "current_pin_wrong": {
-      "message": "The current PIN of user {user_id} is wrong. Nothing was changed."
-    },
-    "current_pin_mismatch_unconfirmed": {
-      "message": "The current PIN of user {user_id} does not match the PIN given when PIN management was enabled. Nothing was changed. If that PIN was wrong, disable and enable PIN management again with the right one."
+      "message": "Wrong PIN: the panel does not accept this PIN for user {user_id}. Nothing was changed."
     },
     "duplicate_card": {
       "message": "Duplicate card number: another user already has this card."
     },
     "new_pin_not_accepted": {
-      "message": "The new PIN of user {user_id} was saved, but the panel does not accept it at login: the stored key is wrong, so the user's PIN is now unknown. Set a new PIN on the panel's web page and enable PIN management again."
+      "message": "The new PIN of user {user_id} was saved, but the panel does not accept it at login, so the user's PIN is now unknown. Set a new PIN on the panel's web page."
+    },
+    "pin_check_not_valid_now": {
+      "message": "The panel cannot check the PIN of user {user_id} today: the user is outside its validity dates (the first and last day count as outside). Nothing was changed. Change the dates first."
+    },
+    "pin_check_failed": {
+      "message": "The panel did not answer the PIN check for user {user_id}. Nothing was changed. Try again."
+    },
+    "current_pin_needed": {
+      "message": "Give the current PIN of user {user_id}, or allow PIN changes without the current PIN for this user first."
     }
   },
   "options": {
@@ -979,11 +985,11 @@
         },
         "pin": {
           "name": "Current PIN",
-          "description": "The user's PIN now (4-8 digits)."
+          "description": "The user's PIN now (checked by the panel)."
         }
       },
-      "name": "Enable PIN management",
-      "description": "Lets Home Assistant change the PIN on this user number without the current PIN. The consent belongs to the number, not the person: it stays when the user is deleted, so a new user on the same number is managed too. Give the current PIN of the user on this number: its key is learned and stored in Home Assistant's private storage (never in logs or attributes). The PIN cannot be checked over FlexC, so a wrong PIN gives a wrong key; the key is confirmed when the user logs in at a keypad with a PIN Home Assistant set."
+      "name": "Allow PIN change without current PIN",
+      "description": "Give the user's current PIN once. The panel checks it, and Home Assistant stores a key for the user number (never the PIN). After that, the user's PIN can be changed with only the new PIN, for example a new guest code for every booking."
     },
     "disable_pin_management": {
       "fields": {
@@ -996,8 +1002,8 @@
           "description": "Panel user number."
         }
       },
-      "name": "Disable PIN management",
-      "description": "Forgets the stored key of this user number. Changing a PIN on it then needs the current PIN again."
+      "name": "Require current PIN for PIN change",
+      "description": "Home Assistant forgets the user's key; from now on a PIN change needs the current PIN. The PIN on the panel does not change."
     },
     "get_activity": {
       "name": "Read activity",

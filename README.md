@@ -337,7 +337,7 @@ silencing bells and clearing alerts.
 Everything that changes the panel's configuration or shows personal data is
 for Home Assistant **administrators** only, like Home Assistant's own
 configuration:
-- users, PINs, PIN management, cards, user status and unknown cards;
+- users, PINs, PIN change without the current PIN, cards, user status and unknown cards;
 - user profiles, calendars and exception days, the panel clock;
 - the engineer login, engineer mode (also the switch) and zone
   configuration;
@@ -656,45 +656,42 @@ never shown, logged or stored in entity attributes.
 | Service | FlexC command | Status |
 | --- | --- | --- |
 | `spc_flexc.edit_user` | `CMD_EDIT_USER` + `SAVE_CONFIG` | Verified. Name, profiles, validity dates, card, language and card options. The whole record is read first and sent back with only those fields changed. |
-| `spc_flexc.add_user` | `CMD_ADD_USER` + `SAVE_CONFIG` | Verified with a PIN on a test user (needs PIN management for that user number, see below) |
+| `spc_flexc.add_user` | `CMD_ADD_USER` + `SAVE_CONFIG` | Verified with a PIN on a test user (needs PIN change without the current PIN for that user number, see below) |
 | `spc_flexc.delete_user` | `CMD_DELETE_USER` + `SAVE_CONFIG` | Verified on a test user |
-| `spc_flexc.set_pin` | `CMD_EDIT_USER` + `SAVE_CONFIG` | Verified. Needs the user's current PIN, or PIN management for that user number |
-| `spc_flexc.enable_pin_management` / `disable_pin_management` | – | Stores or forgets a per-user-number key in Home Assistant's private storage (never the PIN) |
+| `spc_flexc.set_pin` | `CMD_EDIT_USER` + `SAVE_CONFIG` | Verified. Needs the user's current PIN (checked by the panel), or PIN change without the current PIN for that user number |
+| `spc_flexc.enable_pin_management` / `disable_pin_management` | – | Allow or stop PIN change without the current PIN: stores (after the panel checked the PIN) or forgets a per-user-number key in Home Assistant's private storage, never the PIN |
 | `spc_flexc.get_user_status`, `get_unknown_cards`, `assign_unknown_card` | `GET_USER_STATUS`, `GET_UNKNOWN_CARDS`, `EDIT_USER` | Verified (reads); assigning a card uses `edit_user` |
 | `spc_flexc.edit_user_profile`, `add_user_profile`, `delete_user_profile` | user profile commands + `SAVE_CONFIG` | Verified on a test profile |
 
-**PIN management.** The panel stores each PIN encoded with a key that
-belongs to the user number, so a PIN can only be changed by someone who
-already knows the current one. With PIN management the administrator gives
-the current PIN once; Home Assistant keeps only the derived key, and later
-changes (for example a new code for each guest of a rented flat) need no
-current code. The next keypad or door login with the new code marks the key
-as confirmed.
+**Changing a PIN.** The panel stores each PIN encoded with a key that
+belongs to the user number, so changing a PIN needs either the user's
+current PIN or that key. `set_pin` takes the new PIN and the current PIN,
+as on the panel's web page.
 
-**The panel checks the PIN.** FlexC logs in once as the user, with its name
-and the PIN as the password; the panel accepts the right PIN and refuses a
-wrong one. This works for a user who is within its validity dates (outside
-them the panel refuses every PIN). It is used three times:
-- enabling PIN management: a wrong PIN is refused, and the right one gives
-  a confirmed key at once;
-- `set_pin` with the current PIN: a wrong current PIN is refused before
-  anything is sent;
-- after `set_pin` and `add_user`: the new PIN must log in. If it doesn't,
-  the stored key was wrong and the action fails with a clear message.
+**PIN change without the current PIN** (`enable_pin_management`) is an
+option per user number for administrators: give the current PIN once, and
+Home Assistant stores the derived key (never the PIN). After that the new
+PIN is enough, for example a new code for each guest of a rented flat.
+`disable_pin_management` forgets the key again.
 
+**The panel checks every PIN.** FlexC logs in once as the user, with its
+name and the PIN as the password; the panel accepts the right PIN and
+refuses a wrong one. Nothing is written or stored unless the panel has
+accepted the current PIN:
+- `set_pin` with the current PIN, and allowing PIN change without the
+  current PIN: a wrong PIN fails with "Wrong PIN" and nothing is changed;
+- so every stored key has been checked by the panel;
+- after `set_pin` and `add_user` the new PIN must log in, as a last guard.
+
+The panel refuses every PIN of a user outside its validity dates, so then
+the current PIN can't be checked and the action fails with a message
+saying so: change the dates first. A change with a stored key still works.
 Each wrong PIN counts as a failed login, like a wrong code at a keypad.
-For a user outside its validity dates nothing can be checked, and the key
-is confirmed by the next keypad or door login, as before.
 
 Home Assistant also checks what the panel does not:
 - A new PIN must have the panel's PIN length (`READ_INTRUDER_CFG`). FlexC
   itself accepts 4–8 digits whatever the setting, and a PIN of another
   length may not work at a keypad.
-- When the panel cannot check it, a current PIN given for a user with PIN
-  management must match the stored key. A wrong current PIN would
-  otherwise give a wrong key, and the panel would store a PIN nobody
-  knows. Without PIN management there is nothing to check against; the log
-  then shows a warning.
 - The panel refuses a PIN that another user already has with `RESULT 59`,
   the same code as for a wrong key. The action then fails with "Invalid PIN
   code", as on the panel's web page.

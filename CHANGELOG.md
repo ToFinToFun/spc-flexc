@@ -8,6 +8,26 @@ This repository starts from
 v1.1.5-beta.17. For the history before that, see the
 [upstream changelog](https://github.com/minimicro34/ha-spc-flexc/blob/main/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- PIN keys are only stored when the panel has accepted the PIN. Allowing
+  PIN change without the current PIN (`enable_pin_management`) and
+  `set_pin` with a current PIN fail with a clear message when the panel
+  refuses the PIN ("Wrong PIN"), when the user is outside its validity
+  dates, or when the panel does not answer; nothing is changed then.
+- The key states *unconfirmed*, *pending* and *confirmed* are gone, and so
+  is confirming a key by a later keypad or door login: a key is either
+  stored (checked) or not. Keys stored unchecked by earlier versions are
+  dropped on upgrade; allow PIN change without the current PIN again for
+  those users. `pin_managed_numbers` on the users sensor is now a list.
+- `set_pin` without a current PIN and without a stored key fails with a
+  translated message instead of a generic error.
+- PIN management is now called *Allow PIN change without the current PIN*
+  and *Require the current PIN for PIN change* in the services and the
+  sidebar, which shows the option as a checkbox under Change PIN.
+
 ## [2.0.0-beta.12] - 2026-12-07
 
 ### Changed
