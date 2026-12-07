@@ -136,6 +136,8 @@ def test_users_sensor_has_no_secrets() -> None:
     attrs = sensor.extra_state_attributes
     assert attrs["users"][0]["name"] == "Guest"
     assert not any(secret in repr(attrs) for secret in SECRETS)
+    # Names and card numbers stay out of Home Assistant's history.
+    assert {"users", "pin_managed_numbers"} <= SpcUsersSensor._unrecorded_attributes
 
 
 @pytest.mark.asyncio

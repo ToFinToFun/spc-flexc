@@ -391,8 +391,14 @@ class SpcActiveAlertsSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
 
 
 class SpcUsersSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
-    """Number of panel users, with the users (no codes or card numbers) as attributes."""
+    """Number of panel users, with the users (no PINs) as attributes.
 
+    The users list holds names, validity dates and card numbers, so it is
+    kept out of the recorder: it is only in the current state, never in
+    Home Assistant's history.
+    """
+
+    _unrecorded_attributes = frozenset({"users", "pin_managed_numbers"})
     _attr_has_entity_name = True
     _attr_translation_key = "users"
     _attr_entity_category = EntityCategory.DIAGNOSTIC

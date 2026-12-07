@@ -8,6 +8,14 @@ This repository starts from
 v1.1.5-beta.17. For the history before that, see the
 [upstream changelog](https://github.com/minimicro34/ha-spc-flexc/blob/main/CHANGELOG.md).
 
+## [Unreleased]
+
+### Security
+
+- The users sensor's `users` and `pin_managed_numbers` attributes (names,
+  validity dates, card numbers) are no longer recorded in Home Assistant's
+  history; they are only in the current state.
+
 ## [2.0.0-beta.13] - 2026-12-07
 
 ### Changed
