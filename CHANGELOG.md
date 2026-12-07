@@ -8,7 +8,7 @@ This repository starts from
 v1.1.5-beta.17. For the history before that, see the
 [upstream changelog](https://github.com/minimicro34/ha-spc-flexc/blob/main/CHANGELOG.md).
 
-## [2.0.0-beta.12] - 2026-12-06
+## [2.0.0-beta.12] - 2026-12-07
 
 ### Changed
 
