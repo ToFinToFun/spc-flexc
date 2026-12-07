@@ -55,8 +55,9 @@ the reply matches the request.
 
 ### Result codes
 
-`0` and `103` are confirmed by the 2026-11-06 baseline. The other codes were
-reported by an earlier manual session and are to be re-verified.
+Every code below was received from the reference panel; the dates say when
+and how. `12`, `13`, `15`, `17`, `20`, `52` and `54` were first seen in an
+earlier manual session.
 
 | `RESULT` | Meaning |
 | --- | --- |
@@ -723,12 +724,12 @@ Status words used below:
 | Output | `MG_CONTROL` | Control Mapping Gates | used |
 | User | `GET_USER_CONFIG` | Get the configuration of a User | used (Users sensor; `USER_ID="0"` lists all) |
 | User | `EDIT_USER` | Edit a User | used (`edit_user`, read-modify-write without `WEBPASS_DATA`) |
-| User | `ADD_USER`, `DELETE_USER` | Add / Delete a User | `DELETE_USER` used (`delete_user`, checked); `ADD_USER` checked with an encoded PIN through the probe, integration service still without PIN |
+| User | `ADD_USER`, `DELETE_USER` | Add / Delete a User | used (`add_user` with an encoded PIN, `delete_user`); checked on test users |
 | User | `GET_USER_PROFILE_CONFIG` | Get user profile configuration | used (User profiles sensor); needs `USER_PROFILE_ID` (`0` = all), `102` without it |
 | User | `EDIT_USER_PROFILE`, `ADD_USER_PROFILE`, `DELETE_USER_PROFILE` | Edit / Add / Delete a user profile | used (`edit_user_profile` read-modify-write, `add_user_profile`, `delete_user_profile`); checked on panel 2026-11-10 with `SAVE_CONFIG` |
 | User | `GET_USER_STATUS` | Get user status | used (`get_user_status`); `USER_ID` |
 | User | `GET_UNKNOWN_CARDS` | Get unknown cards | used (`get_unknown_cards`, no attributes; checked 2026-11-10): `UNKNOWN_CARD` with `DOOR_ID`, `CARD_FORMAT`, `SITE_CODE`, `CARD_NO`, `LAST_PRESENTED` (`DD/MM/YYYY HH:MM`), `LAST_PRESENTED_TS14`, `PRESENTED_COUNT`; card number, format and site code are masked |
-| User | `VERIFY_USER_ON_PANEL` | Verify a user on the panel | used (engineer login: the panel must answer `ENGINEER="1"`). Checks the login it is sent with, not a PIN: the command login answers `USER_ID="9995" ENGINEER="0"`, the engineer `USER_ID="9999" ENGINEER="1"`; `USER_ID`/`PIN` attributes are ignored |
+| User | `VERIFY_USER_ON_PANEL` | Verify a user on the panel | used (engineer login: the panel must answer `ENGINEER="1"`). Checks the login it is sent with: the command login answers `USER_ID="9995" ENGINEER="0"`, the engineer `USER_ID="9999" ENGINEER="1"`; `USER_ID`/`PIN` attributes are ignored. Sent with a user's name and a PIN as the login, it checks that PIN: `54` wrong, `65` right (profile without FlexC right); used for PIN checks since 2026-12-07 |
 | User | `CHANGE_USERS_OWN_PIN` | Change own PIN | not built; changes the PIN of the logged-in user: `16` with the command login whatever is sent, `65` logged in as a user whose profile lacks the right (2026-12-07); `set_pin` (`EDIT_USER`) is used instead |
 | User | `CLEAR_ALL_ALERTS` | Clear all alerts | used (`clear_alerts`); the system log calls it "Återställ alla larm" (reset all alarms) |
 | Calendar | `GET_CALENDAR_CONFIG` | Get the configuration of a Calendar | used (calendar entities); checked on panel |
@@ -759,7 +760,7 @@ Status words used below:
 | Legacy | `READ_CONFIG_HEADERS` | Get Headers of Configuration Files | used: checks that `SAVE_CONFIG` saved (see *Checking a save*) |
 | Legacy | `READ_LANG_CFG` | Get Language Configuration | used (installed languages for users); answers `0` (`LANGUAGE_STATUS`) |
 | Legacy | `READ_INTRUDER_CFG` | Get Intruder Configuration | used (Panel settings sensor); `INTRUDER` with system options and timers |
-| Legacy | `READ_AREAS_CFG` | Get the Area Configuration | not built; `12` without attributes |
+| Legacy | `READ_AREAS_CFG` | Get the Area Configuration | not built; `12` without attributes and with `ID`, `AREA_ID`, `AREA`, `AREA_NO`, `INDEX` or `NUMBER` (2026-12-07); the attribute is unknown |
 | Legacy | `STATUS_XBUS` | Get Status of X-BUS Devices | used |
 | Legacy | `RECONFIG_XBUS` | Reconfiguration Xbus | not built; risk: re-addresses the X-BUS devices |
 | Legacy | `ADD/EDIT/DELETE/GET_USER_PACE`, `_FOB`, `_SMS`, `_TWW_TAG`, `GET_UNKNOWN_*` | User devices | not built. 2026-11-13: `GET_USER_FOB/PACE/SMS/TWW_TAG_CONFIG USER_ID` answer `17` (no hardware or modem); `GET_UNKNOWN_FOB/PACE/TWW_TAG_CONFIG` answer `0` with an empty list |
