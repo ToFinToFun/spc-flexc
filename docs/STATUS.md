@@ -139,8 +139,8 @@ Could be built (none needed for the reference installation):
    (`CONF`, `CONFIRM_ZONES`, `POWER_ALT`, `VDS_ENABLE`, `SETTING_AUTH_TIME`):
    read but not decoded; needs the web page's values to compare.
 
-Not reported over FlexC (every command in the catalogue was tried); only the
-panel's web page shows them:
+Not reported over FlexC, and not needed: the status that matters is covered
+(every command in the catalogue was tried; only the web page shows these):
 5. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
    *PIR*).
 6. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
