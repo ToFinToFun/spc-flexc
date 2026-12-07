@@ -205,3 +205,33 @@ async def test_setup_entry_adds_switches_dynamically_without_duplicates() -> Non
     assert [entity.zone_id for entity in second_entities[:2]] == [2, 2]
     assert second_entities[2].mg_id == 3
     assert async_add_entities.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_engineer_mode_switch_is_for_administrators_only() -> None:
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+
+    coordinator = _coordinator()
+    coordinator.async_set_engineer_mode = AsyncMock()
+    switch = SpcEngineerModeSwitch(coordinator)
+    switch.hass = MagicMock()
+    users = {"admin": MagicMock(is_admin=True), "child": MagicMock(is_admin=False)}
+    switch.hass.auth.async_get_user = AsyncMock(side_effect=users.get)
+
+    switch._context = Context(user_id="child")
+    with pytest.raises(Unauthorized):
+        await switch.async_turn_on()
+    with pytest.raises(Unauthorized):
+        await switch.async_turn_off()
+    coordinator.async_set_engineer_mode.assert_not_called()
+
+    switch._context = Context(user_id="admin")
+    await switch.async_turn_on()
+    # An automation has no user.
+    switch._context = Context()
+    await switch.async_turn_off()
+    assert [c.args for c in coordinator.async_set_engineer_mode.call_args_list] == [
+        (True,),
+        (False,),
+    ]

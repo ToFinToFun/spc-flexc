@@ -308,3 +308,92 @@ async def test_get_log_runs_without_a_user_for_automations(hass) -> None:
         await hass.services.async_call(
             DOMAIN, "get_log", {"log": "system"}, blocking=True, return_response=True
         )
+
+
+# Admin only since 2.0.0-beta.12: everything that changes the panel's
+# configuration or shows personal data. Operating the alarm and the doors
+# stays open to every user.
+ADMIN_ONLY_SERVICES = {
+    "add_calendar": {"calendar_id": 4, "name": "Test"},
+    "add_calendar_exception": {
+        "name": "Test",
+        "start_date": "2030-01-01",
+        "calendars": [1],
+    },
+    "add_user": {"user_id": 95, "name": "Test", "profiles": [6], "pin": "1234"},
+    "add_user_profile": {"profile_id": 7, "name": "Test"},
+    "assign_unknown_card": {"user_id": 95},
+    "delete_calendar": {"calendar_id": 1},
+    "delete_calendar_exception": {"exception_id": 1},
+    "delete_user": {"user_id": 95},
+    "delete_user_profile": {"profile_id": 7},
+    "disable_pin_management": {"user_id": 95},
+    "edit_calendar_exception": {"exception_id": 1, "name": "Test"},
+    "edit_user": {"user_id": 95, "name": "Test"},
+    "edit_user_profile": {"profile_id": 7, "name": "Test"},
+    "edit_zone": {"zone_id": 12, "name": "Test"},
+    "enable_pin_management": {"user_id": 95, "pin": "1234"},
+    "engineer_login": {"username": "x", "password": "y"},
+    "engineer_logout": {},
+    "get_unknown_cards": {},
+    "get_user_status": {"user_id": 95},
+    "set_calendar": {"calendar_id": 1},
+    "set_calendar_week": {"calendar_id": 1, "week_type": 1},
+    "set_clock": {},
+    "set_engineer_mode": {"enter": True},
+    "set_pin": {"user_id": 95, "pin": "1234"},
+}
+
+
+@pytest.mark.asyncio
+async def test_configuration_services_are_for_administrators_only(
+    hass, hass_read_only_user
+) -> None:
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+
+    from custom_components.spc_flexc.const import DOMAIN
+    from custom_components.spc_flexc.services import async_setup_services
+
+    async_setup_services(hass)
+    registered = set(hass.services.async_services_for_domain(DOMAIN))
+    assert set(ADMIN_ONLY_SERVICES) <= registered
+    for service, data in ADMIN_ONLY_SERVICES.items():
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(
+                DOMAIN,
+                service,
+                data,
+                blocking=True,
+                return_response=service in ("get_unknown_cards", "get_user_status"),
+                context=Context(user_id=hass_read_only_user.id),
+            )
+    # What is left open: operating, not configuring.
+    assert registered - set(ADMIN_ONLY_SERVICES) == {
+        "clear_alerts",
+        "get_activity",
+        "get_log",  # admin only already, see above
+        "get_zone_config",
+    }
+
+
+@pytest.mark.asyncio
+async def test_configuration_services_run_for_automations_and_admins(
+    hass, hass_admin_user
+) -> None:
+    from homeassistant.core import Context
+
+    from custom_components.spc_flexc.const import DOMAIN
+    from custom_components.spc_flexc.services import async_setup_services
+
+    async_setup_services(hass)
+    # Past the admin check: fails only because no panel is loaded.
+    for context in (None, Context(user_id=hass_admin_user.id)):
+        with pytest.raises(ServiceValidationError, match="no_loaded_entry"):
+            await hass.services.async_call(
+                DOMAIN,
+                "set_pin",
+                {"user_id": 95, "pin": "1234"},
+                blocking=True,
+                context=context,
+            )

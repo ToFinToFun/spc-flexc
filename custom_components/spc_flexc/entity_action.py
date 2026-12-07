@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from typing import Any, TypeVar
 
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
 
 from .flexc.connection import FlexCError
 from .flexc.flexml import FlexMLError
@@ -33,3 +38,20 @@ async def async_context_user_name(entity: Any) -> str | None:
         return None
     user = await entity.hass.auth.async_get_user(user_id)
     return user.name if user is not None else None
+
+
+async def async_require_admin(entity: Any) -> None:
+    """Refuse an entity action by a Home Assistant user who is not an admin.
+
+    The same rule as an admin service: automations and scripts started
+    without a user (context without user_id) are allowed.
+    """
+    context = getattr(entity, "_context", None)
+    user_id = getattr(context, "user_id", None)
+    if not user_id:
+        return
+    user = await entity.hass.auth.async_get_user(user_id)
+    if user is None:
+        raise UnknownUser(context=context)
+    if not user.is_admin:
+        raise Unauthorized(context=context)

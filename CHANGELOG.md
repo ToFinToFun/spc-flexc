@@ -21,6 +21,16 @@ v1.1.5-beta.17. For the history before that, see the
   the panel 6 s after an unsaved edit, a later save is too late, and a save
   with nothing to save changes nothing.
 
+### Security
+
+- Everything that changes the panel's configuration or shows personal data
+  is now for Home Assistant administrators only: users, PINs, PIN
+  management, cards, user status, unknown cards, user profiles, calendars,
+  exception days and the panel clock, and the engineer mode switch, which
+  could be switched by any user. Engineer, zone and log actions already
+  were. Operating the alarm, zones, doors and outputs stays open to every
+  user. Automations without a user may still use everything.
+
 ### Fixed
 
 - `set_pin` with a wrong current PIN no longer stores a PIN nobody knows:

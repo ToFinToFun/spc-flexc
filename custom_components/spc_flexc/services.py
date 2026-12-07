@@ -836,8 +836,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def clear_alerts(call: ServiceCall) -> None:
         await _async_panel_command(hass, call, "async_clear_all_alerts")
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_SET_CLOCK, set_clock, schema=PANEL_SCHEMA
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_SET_CLOCK, set_clock, schema=PANEL_SCHEMA
     )
     hass.services.async_register(
         DOMAIN, SERVICE_CLEAR_ALERTS, clear_alerts, schema=PANEL_SCHEMA
@@ -865,7 +865,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_ASSIGN_UNKNOWN_CARD, ASSIGN_UNKNOWN_CARD_SCHEMA),
         (SERVICE_DELETE_USER, DELETE_USER_SCHEMA),
     ):
-        hass.services.async_register(DOMAIN, service, user_command, schema=schema)
+        async_register_admin_service(hass, DOMAIN, service, user_command, schema=schema)
 
     async def set_pin(call: ServiceCall) -> None:
         await _async_set_pin(hass, call)
@@ -875,7 +875,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_ENABLE_PIN_MANAGEMENT, ENABLE_PIN_MANAGEMENT_SCHEMA),
         (SERVICE_DISABLE_PIN_MANAGEMENT, DELETE_USER_SCHEMA),
     ):
-        hass.services.async_register(DOMAIN, service, set_pin, schema=schema)
+        async_register_admin_service(hass, DOMAIN, service, set_pin, schema=schema)
 
     async def get_activity(call: ServiceCall) -> ServiceResponse:
         return await _async_get_activity(hass, call)
@@ -898,7 +898,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_GET_USER_STATUS, get_user_status, GET_USER_STATUS_SCHEMA),
         (SERVICE_GET_UNKNOWN_CARDS, get_unknown_cards, PANEL_SCHEMA),
     ):
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             service,
             handler,
@@ -933,15 +934,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_ADD_USER_PROFILE, ADD_USER_PROFILE_SCHEMA),
         (SERVICE_DELETE_USER_PROFILE, DELETE_USER_PROFILE_SCHEMA),
     ):
-        hass.services.async_register(
-            DOMAIN, service, user_profile_command, schema=schema
+        async_register_admin_service(
+            hass, DOMAIN, service, user_profile_command, schema=schema
         )
 
     async def set_calendar(call: ServiceCall) -> None:
         await _async_set_calendar(hass, call)
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_SET_CALENDAR, set_calendar, schema=SET_CALENDAR_SCHEMA
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_SET_CALENDAR, set_calendar, schema=SET_CALENDAR_SCHEMA
     )
 
     async def calendar_add_delete(call: ServiceCall) -> None:
@@ -955,17 +956,20 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_EDIT_CALENDAR_EXCEPTION, EDIT_CALENDAR_EXCEPTION_SCHEMA),
         (SERVICE_DELETE_CALENDAR_EXCEPTION, DELETE_CALENDAR_EXCEPTION_SCHEMA),
     ):
-        hass.services.async_register(DOMAIN, service, calendar_exception, schema=schema)
+        async_register_admin_service(
+            hass, DOMAIN, service, calendar_exception, schema=schema
+        )
 
     for service, schema in (
         (SERVICE_ADD_CALENDAR, ADD_CALENDAR_SCHEMA),
         (SERVICE_DELETE_CALENDAR, DELETE_CALENDAR_SCHEMA),
     ):
-        hass.services.async_register(
-            DOMAIN, service, calendar_add_delete, schema=schema
+        async_register_admin_service(
+            hass, DOMAIN, service, calendar_add_delete, schema=schema
         )
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_SET_CALENDAR_WEEK,
         set_calendar_week,

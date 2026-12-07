@@ -328,6 +328,27 @@ The configuration flow asks for:
 
 After setup, the SPC panel should establish its FlexC connection to Home Assistant.
 
+### Who may do what
+
+Operating the panel is open to every Home Assistant user: setting and
+unsetting, part set, inhibit, isolate and restore, doors, Mapping Gates,
+silencing bells and clearing alerts.
+
+Everything that changes the panel's configuration or shows personal data is
+for Home Assistant **administrators** only, like Home Assistant's own
+configuration:
+- users, PINs, PIN management, cards, user status and unknown cards;
+- user profiles, calendars and exception days, the panel clock;
+- the engineer login, engineer mode (also the switch) and zone
+  configuration;
+- the panel logs and the SPC sidebar panel.
+
+Automations and scripts that run without a user (for example triggered by
+a time or a state) may use all of them. To let other users do one of these
+things, an administrator can build that one thing as an automation, for
+example a button that gives the guest flat a new PIN. A script started by a
+user runs as that user.
+
 ### Optional engineer login
 
 The engineer login is used for one thing only: the **Engineer mode control**

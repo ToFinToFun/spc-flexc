@@ -6,7 +6,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .entity_action import async_entity_action
+from .entity_action import async_entity_action, async_require_admin
 from .entity_ids import with_spc_entity_ids
 from .flexc.device import (
     build_panel_device_info,
@@ -186,9 +186,12 @@ class SpcEngineerModeSwitch(
         return self.coordinator.data.panel.engineer_mode
 
     async def async_turn_on(self, **kwargs) -> None:
+        # Engineer mode is for Home Assistant admins only, as the services.
+        await async_require_admin(self)
         await async_entity_action(self.coordinator.async_set_engineer_mode(True))
 
     async def async_turn_off(self, **kwargs) -> None:
+        await async_require_admin(self)
         await async_entity_action(self.coordinator.async_set_engineer_mode(False))
 
 
