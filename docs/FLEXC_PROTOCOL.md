@@ -1036,8 +1036,13 @@ ENTRY OBJECT OBJ ELEMENT GROUP AREA_GROUP LANGUAGE LANG VERSION AREANO AREAID
 AREANUM AREANR AREAINDEX AREAIDX ANUM ANO AID NAREA NUMAREA NUMAREAS
 AREACOUNT NAREAS AREAS_ID AREA_NR CFG_ID CONFIG_ID RECORD_ID REC_ID ITEM_ID
 ENTRY_ID OBJECT_ID INDEX_ID START_ID END_ID FIRST_ID LAST_ID MAX MIN SIZE
-LEN LENGTH OFFSET POS POSITION SLOT CHANNEL UNIT NODE`. Not tried yet: two
-attributes at once, and a child element instead of an attribute. Vanderbilt's
+LEN LENGTH OFFSET POS POSITION SLOT CHANNEL UNIT NODE`. Also tried the same day: hex masks (`00000001`, `0000000F`, `FFFFFFFF`)
+for `AREAS`, `AREA_MASK`, `MASK`, `AREA`, `ID`, `AREA_ID`, `AREA_ID_MASK`, and
+child elements (`<AREAS><AREA ID="1"/></AREAS>`, `<AREA ID="1"/>`,
+`<AREAS/>`, `<AREA_CFG ID="1"/>`, with `ID` or `AREA_ID`): all `12`. Control:
+`GET_ZONE_CONFIG` with `<ZONES><ZONE ID="25"/></ZONES>` as a child answers
+`17`, the same as with no attribute, so the panel ignores child elements and
+reads only the command's own attributes. Not tried: two attributes at once. Vanderbilt's
 published command list names it only ("Get the Area Configuration"). The area options are on the web page's area
 form (`secure.htm?page=area_edit&area=N&action=update`).
 
