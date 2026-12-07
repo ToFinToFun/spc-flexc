@@ -732,7 +732,7 @@ Status words used below:
 | File | `SAVE_CONFIG` | Save the panel configuration | used: sent without attributes after every configuration change; checked on the panel 2026-11-10 (log: "Sparar centralens konfiguration") |
 | File | `UPGRADE_PANEL_FIRMWARE`, `UPGRADE_PERIPHERAL_FIRMWARE`, `UPLOAD_FILE`, `DOWNLOAD_FILE`, `RESET_PANEL` | File and reset commands | not built; risk: firmware, configuration files and panel reset |
 | Legacy | `STATUS_PANEL` | Get Panel Status | used (system alert and Ethernet sensors); `SYSINFO`, `PSU`, `SYSALERT` masks, `MODEM`, `ETHERNETINFO` |
-| Legacy | `READ_PANEL_INFO` | Get Panel Info | not built; answers `0` (`INFO`) |
+| Legacy | `READ_PANEL_INFO` | Get Panel Info | not built; answers `0` (`INFO`): type, variant, version, device ID, serial number, hardware version, the save times and checksums of `READ_CONFIG_HEADERS`, and also the installer's name and phone number, the installation date (seconds since 2000) and the licence key, which the panel summary does not give. Personal data and a licence key: not shown (2026-12-07) |
 | Legacy | `READ_CONFIG_HEADERS` | Get Headers of Configuration Files | used: checks that `SAVE_CONFIG` saved (see *Checking a save*) |
 | Legacy | `READ_LANG_CFG` | Get Language Configuration | used (installed languages for users); answers `0` (`LANGUAGE_STATUS`) |
 | Legacy | `READ_INTRUDER_CFG` | Get Intruder Configuration | used (Panel settings sensor); `INTRUDER` with system options and timers |
