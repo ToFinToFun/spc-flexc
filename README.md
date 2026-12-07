@@ -650,6 +650,19 @@ changes (for example a new code for each guest of a rented flat) need no
 current code. The next keypad or door login with the new code marks the key
 as confirmed.
 
+The panel cannot check a PIN over FlexC, so Home Assistant checks what it
+can before anything is sent:
+- A new PIN must have the panel's PIN length (`READ_INTRUDER_CFG`). FlexC
+  itself accepts 4–8 digits whatever the setting, and a PIN of another
+  length may not work at a keypad.
+- When a current PIN is given for a user with PIN management, it must match
+  the stored key. A wrong current PIN would otherwise give a wrong key, and
+  the panel would store a PIN nobody knows. Without PIN management there is
+  nothing to check against; the log then shows a warning.
+- The panel refuses a PIN that another user already has with `RESULT 59`,
+  the same code as for a wrong key. The action then fails with "Invalid PIN
+  code", as on the panel's web page.
+
 Every configuration change is followed by `SAVE_CONFIG`. Without it the
 panel restarts within about a minute, sometimes after only a few seconds,
 and drops the change (see [docs/STATUS.md](docs/STATUS.md)). If the save

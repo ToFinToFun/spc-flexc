@@ -21,6 +21,20 @@ v1.1.5-beta.17. For the history before that, see the
   the panel 6 s after an unsaved edit, a later save is too late, and a save
   with nothing to save changes nothing.
 
+### Fixed
+
+- `set_pin` with a wrong current PIN no longer stores a PIN nobody knows:
+  for a user with PIN management the current PIN must match the stored key,
+  otherwise nothing is sent. Without PIN management it cannot be checked,
+  and a warning is logged.
+- A new PIN (`set_pin`, `add_user`) must have the panel's PIN length. FlexC
+  accepts 4-8 digits whatever the setting; on the reference panel (4 digits)
+  a 5-digit PIN starting with another user's PIN was accepted.
+- The panel's `RESULT 59` now fails the action with "Invalid PIN code", as on
+  the web page. The panel gives 59 both when another user already has the
+  PIN and when the key is wrong.
+- Error messages name the meaning of result codes 50, 51, 56, 59 and 62.
+
 ## [2.0.0-beta.11] - 2026-12-05
 
 The same door fix as offered upstream in minimicro34/ha-spc-flexc#35 after

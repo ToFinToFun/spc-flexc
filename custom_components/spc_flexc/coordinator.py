@@ -4,7 +4,8 @@ import asyncio
 import logging
 import time
 import xml.etree.ElementTree as ET
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
 from typing import Any
@@ -68,7 +69,7 @@ from .flexc.events import (
     apply_xbus_event,
     apply_zone_event,
 )
-from .flexc.flexml import FlexMLError
+from .flexc.flexml import FlexMLError, FlexMLReplyError
 from .flexc.intruder_config import (
     build_intruder_config_command,
     parse_intruder_config,
@@ -173,6 +174,37 @@ def _float_value(value: Any, suffix: str = "") -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
+
+
+class PinRefusedError(ValueError):
+    """A PIN refused before or by the panel; the message is translated.
+
+    The PINs are never part of it.
+    """
+
+    def __init__(
+        self, translation_key: str, placeholders: dict[str, str] | None = None
+    ) -> None:
+        """Keep the translation key and its placeholders."""
+        super().__init__(translation_key)
+        self.translation_key = translation_key
+        self.placeholders = placeholders or {}
+
+
+@contextmanager
+def _invalid_pin_as_refused() -> Iterator[None]:
+    """Turn the panel's RESULT 59 into the web page's "Invalid PIN code".
+
+    59 comes both when another user already has the PIN and when the PIN,
+    decoded with the user's key, has more than 8 digits (a wrong key);
+    the panel does not say which (checked 2026-12-07).
+    """
+    try:
+        yield
+    except FlexMLReplyError as err:
+        if err.code == "59":
+            raise PinRefusedError("invalid_pin") from err
+        raise
 
 
 def _int_value(value: Any) -> int | None:
@@ -1079,12 +1111,42 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             _LOGGER.info("SPC user %d: PIN management disabled", user_id)
         self.async_set_updated_data(self.state)
 
+    def _check_pin_length(self, pin: str) -> None:
+        """Refuse a new PIN whose length is not the panel's PIN length.
+
+        FlexC accepts 4 to 8 digits whatever the panel's setting
+        (READ_INTRUDER_CFG PIN), but a keypad takes the setting's number of
+        digits, so another length may not work there, or may log in as a
+        user whose PIN it starts with (checked 2026-12-07). When the setting
+        is not known the PIN is sent as given.
+        """
+        length = _int_value(self.state.intruder_config.get("pin"))
+        if length is not None and 4 <= length <= 8 and len(pin) != length:
+            raise PinRefusedError("pin_length", {"length": str(length)})
+
     def _key_for(
         self, user_id: int, record: dict[str, str], current_pin: str | None
     ) -> str:
-        if current_pin is not None:
-            return pin_key(record.get("PIN", ""), current_pin)
         entry = self._pin_keys.get(user_id)
+        if current_pin is not None:
+            key = pin_key(record.get("PIN", ""), current_pin)
+            if entry is None:
+                # Nothing to check against: a wrong current PIN gives a
+                # wrong key, and the panel then stores a PIN nobody knows.
+                _LOGGER.warning(
+                    "SPC user %d: the current PIN given cannot be checked, "
+                    "since PIN management is not enabled for this user",
+                    user_id,
+                )
+                return key
+            if key != entry["key"]:
+                raise PinRefusedError(
+                    "current_pin_wrong"
+                    if entry["confirmed"]
+                    else "current_pin_mismatch_unconfirmed",
+                    {"user_id": str(user_id)},
+                )
+            return key
         if entry is None:
             raise ValueError(
                 f"User {user_id}: give the current PIN, or enable PIN management first"
@@ -1134,6 +1196,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         management). The PINs, the key and the record only live in memory
         during the call and are never logged. The stored PIN is read back.
         """
+        self._check_pin_length(new_pin)
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_record_locked(user_id)
@@ -1145,7 +1208,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             del record, updated
             response = await self.client.async_send_flexml(command)
             del command
-            parse_simple_reply(response, "EDIT_USER")
+            with _invalid_pin_as_refused():
+                parse_simple_reply(response, "EDIT_USER")
             await self._async_save_config_locked()
             check = await self._async_read_user_record_locked(user_id)
             ok = check.get("PIN", "").upper() == expected
@@ -1179,22 +1243,24 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 f"User {user_id}: no PIN key stored; create the user once in the "
                 "panel and enable PIN management for it"
             )
-        await self._async_send_panel_command(
-            build_add_user_command(
-                user_id,
-                name,
-                profiles,
-                encode_pin(str(entry["key"]), pin),
-                self.client.command_username,
-                self.client.command_password,
-                start_date,
-                end_date,
-                card_number,
-                language,
-            ),
-            "ADD_USER",
-            save=True,
-        )
+        self._check_pin_length(pin)
+        with _invalid_pin_as_refused():
+            await self._async_send_panel_command(
+                build_add_user_command(
+                    user_id,
+                    name,
+                    profiles,
+                    encode_pin(str(entry["key"]), pin),
+                    self.client.command_username,
+                    self.client.command_password,
+                    start_date,
+                    end_date,
+                    card_number,
+                    language,
+                ),
+                "ADD_USER",
+                save=True,
+            )
         self._mark_pin_set(user_id)
         async with self._client_operation_lock:
             await self._async_read_users_locked(force=True)

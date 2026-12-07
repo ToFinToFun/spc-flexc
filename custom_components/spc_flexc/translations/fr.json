@@ -454,6 +454,18 @@
     },
     "invalid_calendar_times": {
       "message": "Horaires invalides pour {day} : {value}."
+    },
+    "invalid_pin": {
+      "message": "Code PIN invalide. Choisissez un autre code."
+    },
+    "pin_length": {
+      "message": "La centrale utilise des codes PIN à {length} chiffres. Saisissez un code à {length} chiffres."
+    },
+    "current_pin_wrong": {
+      "message": "Le code PIN actuel de l'utilisateur {user_id} est incorrect. Rien n'a été modifié."
+    },
+    "current_pin_mismatch_unconfirmed": {
+      "message": "Le code PIN actuel de l'utilisateur {user_id} ne correspond pas au code donné lors de l'activation de la gestion des PIN. Rien n'a été modifié. Si ce code était faux, désactivez puis réactivez la gestion des PIN avec le bon code."
     }
   },
   "options": {
@@ -694,7 +706,7 @@
         },
         "pin": {
           "name": "Code",
-          "description": "4 à 8 chiffres."
+          "description": "Autant de chiffres que la longueur des codes PIN de la centrale (4-8). La centrale refuse un code qu'un autre utilisateur possède."
         },
         "valid_from": {
           "name": "Valide du",
@@ -840,7 +852,7 @@
         },
         "pin": {
           "name": "Nouveau code",
-          "description": "4 à 8 chiffres."
+          "description": "Autant de chiffres que la longueur des codes PIN de la centrale (4-8). La centrale refuse un code qu'un autre utilisateur possède."
         }
       }
     },

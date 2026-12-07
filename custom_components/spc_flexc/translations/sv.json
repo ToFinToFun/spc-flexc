@@ -559,6 +559,18 @@
     },
     "invalid_calendar_times": {
       "message": "Ogiltiga tider för {day}: {value}. Använd perioder 'TT:MM;TT:MM' med mellanslag emellan."
+    },
+    "invalid_pin": {
+      "message": "Ogiltig PIN-kod. Välj en annan kod."
+    },
+    "pin_length": {
+      "message": "Centralen använder PIN-koder med {length} siffror. Ange en kod med {length} siffror."
+    },
+    "current_pin_wrong": {
+      "message": "Den nuvarande PIN-koden för användare {user_id} är fel. Inget ändrades."
+    },
+    "current_pin_mismatch_unconfirmed": {
+      "message": "Den nuvarande PIN-koden för användare {user_id} stämmer inte med koden som angavs när PIN-hanteringen slogs på. Inget ändrades. Om den koden var fel: stäng av PIN-hanteringen och slå på den igen med rätt kod."
     }
   },
   "options": {
@@ -799,7 +811,7 @@
         },
         "pin": {
           "name": "PIN",
-          "description": "4–8 siffror."
+          "description": "Lika många siffror som centralens kodlängd (4–8). Centralen nekar en kod som en annan användare har."
         },
         "valid_from": {
           "name": "Giltig från",
@@ -945,7 +957,7 @@
         },
         "pin": {
           "name": "Ny PIN",
-          "description": "4–8 siffror."
+          "description": "Lika många siffror som centralens kodlängd (4–8). Centralen nekar en kod som en annan användare har."
         }
       }
     },

@@ -80,10 +80,13 @@ types, so `set_calendar` sends them back with `EDIT_CALENDAR_WEEK`.
 
 **PINs.** The panel stores each PIN as 8 hex digits: the PIN as an integer
 XOR a key that belongs to the user number. The key stays the same for a
-user number across delete and add. A wrong key gives result `59`.
+user number across delete and add. Result `59` means a wrong key or a PIN
+that another user already has; the panel does not say which.
 `VERIFY_USER_ON_PANEL` checks the login it is sent with, not a PIN, so a PIN
 cannot be checked over FlexC; the next keypad login (event `4003`) confirms
-it.
+it. FlexC accepts PINs of 4-8 digits whatever the panel's PIN length, and a
+wrong current PIN is not noticed by the panel; the integration checks both
+(the PIN length, and the current PIN against a stored key).
 
 **Engineer mode.** In engineer mode the panel refuses many commands and
 other web logins. `ENTER_FULL_ENGINEER_MODE` / `EXIT_FULL_ENGINEER_MODE` work

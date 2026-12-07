@@ -559,6 +559,18 @@
     },
     "invalid_calendar_times": {
       "message": "Invalid times for {day}: {value}. Use 'HH:MM;HH:MM' periods separated by spaces."
+    },
+    "invalid_pin": {
+      "message": "Invalid PIN code. Choose another PIN."
+    },
+    "pin_length": {
+      "message": "The panel uses {length}-digit PIN codes. Give a PIN of {length} digits."
+    },
+    "current_pin_wrong": {
+      "message": "The current PIN of user {user_id} is wrong. Nothing was changed."
+    },
+    "current_pin_mismatch_unconfirmed": {
+      "message": "The current PIN of user {user_id} does not match the PIN given when PIN management was enabled. Nothing was changed. If that PIN was wrong, disable and enable PIN management again with the right one."
     }
   },
   "options": {
@@ -799,7 +811,7 @@
         },
         "pin": {
           "name": "PIN",
-          "description": "4-8 digits."
+          "description": "As many digits as the panel's PIN length (4-8). The panel refuses a PIN another user has."
         },
         "valid_from": {
           "name": "Valid from",
@@ -945,7 +957,7 @@
         },
         "pin": {
           "name": "New PIN",
-          "description": "4-8 digits."
+          "description": "As many digits as the panel's PIN length (4-8). The panel refuses a PIN another user has."
         }
       }
     },
