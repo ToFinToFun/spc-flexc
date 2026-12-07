@@ -31,6 +31,15 @@ v1.1.5-beta.17. For the history before that, see the
   were. Operating the alarm, zones, doors and outputs stays open to every
   user. Automations without a user may still use everything.
 
+### Added
+
+- **The panel checks PINs.** FlexC logs in once as the user with the PIN:
+  the panel refuses a wrong one. Enabling PIN management refuses a wrong
+  PIN and confirms the key at once; `set_pin` refuses a wrong current PIN
+  before sending; after `set_pin` and `add_user` the new PIN must log in,
+  otherwise the action fails ("the stored key is wrong"). Only for users
+  within their validity dates; others work as before.
+
 ### Fixed
 
 - `set_pin` with a wrong current PIN no longer stores a PIN nobody knows:

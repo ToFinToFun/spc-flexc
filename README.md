@@ -671,15 +671,30 @@ changes (for example a new code for each guest of a rented flat) need no
 current code. The next keypad or door login with the new code marks the key
 as confirmed.
 
-The panel cannot check a PIN over FlexC, so Home Assistant checks what it
-can before anything is sent:
+**The panel checks the PIN.** FlexC logs in once as the user, with its name
+and the PIN as the password; the panel accepts the right PIN and refuses a
+wrong one. This works for a user who is within its validity dates (outside
+them the panel refuses every PIN). It is used three times:
+- enabling PIN management: a wrong PIN is refused, and the right one gives
+  a confirmed key at once;
+- `set_pin` with the current PIN: a wrong current PIN is refused before
+  anything is sent;
+- after `set_pin` and `add_user`: the new PIN must log in. If it doesn't,
+  the stored key was wrong and the action fails with a clear message.
+
+Each wrong PIN counts as a failed login, like a wrong code at a keypad.
+For a user outside its validity dates nothing can be checked, and the key
+is confirmed by the next keypad or door login, as before.
+
+Home Assistant also checks what the panel does not:
 - A new PIN must have the panel's PIN length (`READ_INTRUDER_CFG`). FlexC
   itself accepts 4–8 digits whatever the setting, and a PIN of another
   length may not work at a keypad.
-- When a current PIN is given for a user with PIN management, it must match
-  the stored key. A wrong current PIN would otherwise give a wrong key, and
-  the panel would store a PIN nobody knows. Without PIN management there is
-  nothing to check against; the log then shows a warning.
+- When the panel cannot check it, a current PIN given for a user with PIN
+  management must match the stored key. A wrong current PIN would
+  otherwise give a wrong key, and the panel would store a PIN nobody
+  knows. Without PIN management there is nothing to check against; the log
+  then shows a warning.
 - The panel refuses a PIN that another user already has with `RESULT 59`,
   the same code as for a wrong key. The action then fails with "Invalid PIN
   code", as on the panel's web page.

@@ -469,6 +469,9 @@
     },
     "duplicate_card": {
       "message": "Numéro de carte en double : un autre utilisateur possède déjà cette carte."
+    },
+    "new_pin_not_accepted": {
+      "message": "Le nouveau code PIN de l'utilisateur {user_id} a été enregistré, mais la centrale ne l'accepte pas à la connexion : la clé enregistrée est fausse, le code de l'utilisateur est donc inconnu. Définissez un nouveau code sur la page web de la centrale et réactivez la gestion des PIN."
     }
   },
   "options": {

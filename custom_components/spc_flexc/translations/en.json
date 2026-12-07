@@ -574,6 +574,9 @@
     },
     "duplicate_card": {
       "message": "Duplicate card number: another user already has this card."
+    },
+    "new_pin_not_accepted": {
+      "message": "The new PIN of user {user_id} was saved, but the panel does not accept it at login: the stored key is wrong, so the user's PIN is now unknown. Set a new PIN on the panel's web page and enable PIN management again."
     }
   },
   "options": {

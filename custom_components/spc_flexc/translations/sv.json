@@ -574,6 +574,9 @@
     },
     "duplicate_card": {
       "message": "Dubblett av kortnummer: en annan användare har redan det här kortet."
+    },
+    "new_pin_not_accepted": {
+      "message": "Den nya PIN-koden för användare {user_id} sparades, men centralen godtar den inte vid inloggning: den sparade nyckeln är fel, så användarens kod är nu okänd. Sätt en ny kod på centralens webbsida och slå på PIN-hanteringen igen."
     }
   },
   "options": {

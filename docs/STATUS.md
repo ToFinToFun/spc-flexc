@@ -82,9 +82,9 @@ types, so `set_calendar` sends them back with `EDIT_CALENDAR_WEEK`.
 XOR a key that belongs to the user number. The key stays the same for a
 user number across delete and add. Result `59` means a wrong key or a PIN
 that another user already has; the panel does not say which.
-`VERIFY_USER_ON_PANEL` checks the login it is sent with, not a PIN, so a PIN
-cannot be checked over FlexC; the next keypad login (event `4003`) confirms
-it. FlexC accepts PINs of 4-8 digits whatever the panel's PIN length, and a
+A PIN is checked by logging in to FlexC as the user with the PIN as the
+password (`54` = wrong); this only works while the user is within its
+validity dates. Otherwise the next keypad or door login confirms it. FlexC accepts PINs of 4-8 digits whatever the panel's PIN length, and a
 wrong current PIN is not noticed by the panel; the integration checks both
 (the PIN length, and the current PIN against a stored key).
 

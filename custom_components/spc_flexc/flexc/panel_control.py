@@ -57,7 +57,8 @@ def parse_verify_user(response: str) -> dict[str, object]:
     reply = root.find("REPLY_VERIFY_USER_ON_PANEL")
     if reply is not None and reply.get("RESULT") not in (None, "0"):
         raise FlexMLReplyError(
-            f"REPLY_VERIFY_USER_ON_PANEL failed: RESULT={reply.get('RESULT')!r}"
+            f"REPLY_VERIFY_USER_ON_PANEL failed: RESULT={reply.get('RESULT')!r}",
+            code=reply.get("RESULT"),
         )
     element = root.find(".//VERIFY_USER")
     if element is None:
