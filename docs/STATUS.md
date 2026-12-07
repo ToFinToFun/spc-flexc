@@ -58,6 +58,8 @@ The panel's Command Profile lists 105 FlexC commands.
 
 ### Not available on the reference panel
 
+See also [CAPABILITIES.md](CAPABILITIES.md).
+
 Modem status and log, ARC log, camera image, verification zones, virtual
 keypad (`17` on this panel), user fobs/PACE/TWW tags/SMS.
 
@@ -84,9 +86,10 @@ user number across delete and add. Result `59` means a wrong key or a PIN
 that another user already has; the panel does not say which.
 A PIN is checked by logging in to FlexC as the user with the PIN as the
 password (`54` = wrong); this only works while the user is within its
-validity dates. Otherwise the next keypad or door login confirms it. FlexC accepts PINs of 4-8 digits whatever the panel's PIN length, and a
-wrong current PIN is not noticed by the panel; the integration checks both
-(the PIN length, and the current PIN against a stored key).
+validity dates. FlexC accepts PINs of 4-8 digits whatever the panel's PIN
+length, and the panel does not notice a wrong key; the integration checks the
+PIN length, has the panel check the current PIN before every change, and
+stores a key only after the panel accepted the PIN.
 
 **Engineer mode.** In engineer mode the panel refuses many commands and
 other web logins. `ENTER_FULL_ENGINEER_MODE` / `EXIT_FULL_ENGINEER_MODE` work
@@ -124,33 +127,28 @@ global ID (`0` = local); not confirmed.
 
 ## Left to do
 
-The one list of what is open; kept up to date.
+The one list of what is open; kept up to date. Every function with its
+status is in [CAPABILITIES.md](CAPABILITIES.md).
 
-Could be built (none needed for the reference installation):
-1. Hold-up configuration, read only (`GET_HOLDUP_CONFIG` answers `0`).
-2. A capabilities view listing every function as: works; untested; not
-   allowed in the Command Profile; needs the engineer login; not built;
-   hardware missing.
-3. `READ_AREAS_CFG`: left unsolved (2026-12-07). Answers `12` to every
-   form tried: 84 single attribute names, hex masks, pairs with `ID`/`AREA_ID`,
-   child elements (which the panel ignores). See *FLEXC_PROTOCOL.md*.
-   `READ_PANEL_INFO` only repeats the panel summary.
-4. Confirmation (BS8243 etc.) and other unmapped `READ_INTRUDER_CFG` fields
-   (`CONF`, `CONFIRM_ZONES`, `POWER_ALT`, `VDS_ENABLE`, `SETTING_AUTH_TIME`):
-   read but not decoded; needs the web page's values to compare.
-
-Not reported over FlexC, and not needed: the status that matters is covered
-(every command in the catalogue was tried; only the web page shows these):
-5. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
-   *PIR*).
-6. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
-   Panic*, *Wireless Two Way Devices Require Relearning*. Duress and fob
-   panic may still come as events; not seen, no such hardware here.
-7. The door controller's lock relay: worked around with event `3000` and the
-   door's `GRANTED_TIME` (*Entry granted window*).
+Nothing is open for the reference installation. Left as it is (decided
+2026-12-07):
+- `READ_AREAS_CFG` (area settings): unsolved. Answers `12` to every form
+  tried (84 single attribute names, hex masks, pairs with `ID`/`AREA_ID`,
+  child elements, which the panel ignores); see *FLEXC_PROTOCOL.md*.
+- `VIRTUAL_KEYPAD_CONTROL`: `17` (not available) to everything; not on the
+  web page either.
+- No value for Home Assistant, so not built: hold-up settings (keywords
+  and phone numbers) and the confirmation mode and other undecoded
+  `READ_INTRUDER_CFG` fields (`CONF`, `CONFIRM_ZONES`, `POWER_ALT`,
+  `VDS_ENABLE`, `SETTING_AUTH_TIME`).
+- Only on the web page, and not needed since the status that matters is
+  covered: the detector type of wireless zones, three alerts without a
+  `SYSALERT` bit (*User Duress*, *User RF FOB Panic*, *Wireless Two Way
+  Devices Require Relearning*), and the door controller's lock relay
+  (worked out from event `3000` and the door's `GRANTED_TIME`).
 
 Needs hardware or firmware we don't have: fobs, PACE, TWW tags, SMS, modem,
-ARC, camera, verification zones, virtual keypad; firmware other than 3.14.1.
+ARC, camera, verification zones; firmware other than 3.14.1.
 
 Deliberately not built (can cut FlexC off or disrupt the panel): firmware and
 file transfer, panel reset, FlexC administration, X-BUS reconfiguration,

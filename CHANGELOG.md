@@ -10,6 +10,12 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+### Documentation
+
+- `docs/CAPABILITIES.md`: every function, whether it works on the reference
+  panel, and why not. `docs/STATUS.md` *Left to do* now lists what was
+  decided to leave as it is.
+
 ### Security
 
 - The users sensor's `users` and `pin_managed_numbers` attributes (names,
