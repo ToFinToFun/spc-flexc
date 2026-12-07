@@ -131,18 +131,22 @@ Could be built (none needed for the reference installation):
 2. A capabilities view listing every function as: works; untested; not
    allowed in the Command Profile; needs the engineer login; not built;
    hardware missing.
-3. `READ_AREAS_CFG` needs an attribute nobody has found (tried: none,
-   `ID`, `AREA_ID`, `AREA`, `AREA_NO`, `INDEX`, `NUMBER`, all `12`); `READ_PANEL_INFO`
-   only repeats the panel summary.
+3. `READ_AREAS_CFG`: left unsolved (2026-12-07). Answers `12` to every
+   form tried: 84 single attribute names, hex masks, pairs with `ID`/`AREA_ID`,
+   child elements (which the panel ignores). See *FLEXC_PROTOCOL.md*.
+   `READ_PANEL_INFO` only repeats the panel summary.
+4. Confirmation (BS8243 etc.) and other unmapped `READ_INTRUDER_CFG` fields
+   (`CONF`, `CONFIRM_ZONES`, `POWER_ALT`, `VDS_ENABLE`, `SETTING_AUTH_TIME`):
+   read but not decoded; needs the web page's values to compare.
 
 Not reported over FlexC (every command in the catalogue was tried); only the
 panel's web page shows them:
-4. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
+5. Detector type of wireless zones (*Magnetic contact*, *Smoke detector*,
    *PIR*).
-5. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
+6. Three system alerts without a `SYSALERT` bit: *User Duress*, *User RF FOB
    Panic*, *Wireless Two Way Devices Require Relearning*. Duress and fob
    panic may still come as events; not seen, no such hardware here.
-6. The door controller's lock relay: worked around with event `3000` and the
+7. The door controller's lock relay: worked around with event `3000` and the
    door's `GRANTED_TIME` (*Entry granted window*).
 
 Needs hardware or firmware we don't have: fobs, PACE, TWW tags, SMS, modem,
