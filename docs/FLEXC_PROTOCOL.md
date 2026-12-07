@@ -380,6 +380,25 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
 - The panel does not check validity dates: `END_DATE` before `START_DATE`
   was accepted and saved. A user needs at least one profile (`16`), and a
   profile that does not exist is refused (`51`).
+- **The panel checks a PIN when FlexC logs in as that user** (checked
+  2026-12-07 on test user 95, PIN length 4). Any command sent with
+  `PANEL_USERNAME` = the user's name and `PANEL_PASSWORD` = a PIN answers:
+  - `54` (authentication failed) for a wrong PIN, also for the right PIN
+    with a leading `0` (the PIN is compared as typed, not as an integer);
+  - `65` (not allowed) for the right PIN when the user's profile has no
+    right to the command; presumably `0` when it has;
+  - `54` also for the right PIN while the user is outside its validity
+    dates (expired, or not valid yet), so a `54` only means "wrong PIN"
+    for a user who is valid now.
+  `VERIFY_USER_ON_PANEL` was used; the failed logins did not raise *Code
+  Tamper*. The panel's code lockout (`READ_INTRUDER_CFG` `CODE_LOCKOUT1` =
+  5, `CODE_LOCKOUT_TIME` = 900 s) was not tested: at most two wrong PINs in
+  a row were sent.
+- `CHANGE_USERS_OWN_PIN` acts on the logged-in user: with the command login
+  (user 9995, no PIN) it answers `16` whatever is sent, even only `USER_ID`;
+  logged in as test user 95 it answers `65` (its profile has no FlexC
+  right). So it is for a user changing its own PIN with its own login;
+  `EDIT_USER` with the command login stays the way to set a PIN.
 - **Duplicate PINs are refused with `59`**, the same code as a wrong key
   (checked 2026-12-07 on test users 95 and 96; 96 was made on the web page,
   which assigns a generated PIN). `ADD_USER` with the PIN of another user and
@@ -706,7 +725,7 @@ Status words used below:
 | User | `GET_USER_STATUS` | Get user status | used (`get_user_status`); `USER_ID` |
 | User | `GET_UNKNOWN_CARDS` | Get unknown cards | used (`get_unknown_cards`, no attributes; checked 2026-11-10): `UNKNOWN_CARD` with `DOOR_ID`, `CARD_FORMAT`, `SITE_CODE`, `CARD_NO`, `LAST_PRESENTED` (`DD/MM/YYYY HH:MM`), `LAST_PRESENTED_TS14`, `PRESENTED_COUNT`; card number, format and site code are masked |
 | User | `VERIFY_USER_ON_PANEL` | Verify a user on the panel | used (engineer login: the panel must answer `ENGINEER="1"`). Checks the login it is sent with, not a PIN: the command login answers `USER_ID="9995" ENGINEER="0"`, the engineer `USER_ID="9999" ENGINEER="1"`; `USER_ID`/`PIN` attributes are ignored |
-| User | `CHANGE_USERS_OWN_PIN` | Change own PIN | not built; answered `16` with plain and encoded PINs; `set_pin` (`EDIT_USER`) is used instead |
+| User | `CHANGE_USERS_OWN_PIN` | Change own PIN | not built; changes the PIN of the logged-in user: `16` with the command login whatever is sent, `65` logged in as a user whose profile lacks the right (2026-12-07); `set_pin` (`EDIT_USER`) is used instead |
 | User | `CLEAR_ALL_ALERTS` | Clear all alerts | used (`clear_alerts`); the system log calls it "Återställ alla larm" (reset all alarms) |
 | Calendar | `GET_CALENDAR_CONFIG` | Get the configuration of a Calendar | used (calendar entities); checked on panel |
 | Calendar | `EDIT_CALENDAR_WEEK` | Edit a Calendar Week | used (`set_calendar_week`); checked on panel 2026-11-10 (unused week type 3 set and cleared) |
