@@ -10,6 +10,13 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+### Added
+
+- Ethernet traffic counters: four diagnostic sensors, disabled by default,
+  for packets and bytes sent and received (`GET_ETHERNET_STATUS`). Read with
+  the panel update every 5 minutes and only while one of them is enabled;
+  `total_increasing`, so a panel restart counts as a reset.
+
 ### Documentation
 
 - `docs/CAPABILITIES.md`: every function, whether it works on the reference

@@ -110,7 +110,7 @@ out as well. Status: **Checked on panel** (2026-11-09, a 21811-byte
 | `CMD_GET_ALERT_STATUS` | none | one `ALERT` (`EV_ID`, `STATE`) per active alert; none when there are no alerts | yes, Active alerts sensor | Checked on panel | baseline 2026-11-06 (empty) |
 | `CMD_STATUS_XBUS` | none | X-BUS device list | yes | Checked on panel | baseline 2026-11-06; CHANGELOG 1.1.1 |
 | `CMD_GET_FLEXC_ATS_STATUS` | `ATS_ID` | `FLEXC_ATS_STATUS` with `FLEXC_ATP_STATUS` children | yes | Checked on panel | baseline 2026-11-06 |
-| `CMD_GET_ETHERNET_STATUS` | none | `ETHERNET_STATUS` | no | Checked on panel | baseline 2026-11-06 |
+| `CMD_GET_ETHERNET_STATUS` | none | `ETHERNET_STATUS` | yes | Checked on panel | baseline 2026-11-06; traffic counters 2026-12-08 |
 | `CMD_GET_MODEM_STATUS` | `MODEM_ID` | | no | Re-verify | |
 | `CMD_STATUS_ZONE` | | | no | **Not supported** | baseline 2026-11-06: `RESULT="103"` (unknown command) |
 
@@ -739,7 +739,7 @@ Status words used below:
 | Calendar | `EDIT_CALENDAR` | Edit a Calendar | used (`set_calendar`); checked on panel 2026-11-10 with `ID`, `GID`, `NAME`, `WEEK_TYPES` and `SAVE_CONFIG`. **It clears the times of all three week types**, so `set_calendar` sends them back with `EDIT_CALENDAR_WEEK` before saving |
 | Calendar | `ADD_CALENDAR`, `DELETE_CALENDAR` | Add / Delete a calendar | used (`add_calendar`, `delete_calendar`); checked on panel 2026-11-10; at most 4 calendars on the reference panel |
 | Calendar | `ADD_CALEX`, `EDIT_CALEX`, `DELETE_CALEX` | Exception-day changes | used (`add_calendar_exception`, `edit_calendar_exception`, `delete_calendar_exception`); checked on panel 2026-11-10 |
-| Communication | `GET_ETHERNET_STATUS` | Get the status of the Ethernet | not built (the same data comes from `STATUS_PANEL`) |
+| Communication | `GET_ETHERNET_STATUS` | Get the status of the Ethernet | used for the traffic counters (`TX_/RX_PACKETS`, `TX_/RX_BYTES`; no error or drop counters; they restart from 0 with the panel); the rest is the same as in `STATUS_PANEL` |
 | Communication | `GET_MODEM_STATUS`, `GET_MODEM_LOG` | Modem status and log | not available (`17`, no modem) |
 | Communication | `GET_ARC_LOG` | Get the log for an ARC receiver | not available (`17`) |
 | FlexC | `GET_FLEXC_ATS_STATUS` | Get the status of a FlexC ATS | used |

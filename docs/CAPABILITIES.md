@@ -22,7 +22,7 @@ for Home Assistant administrators only.
 
 | Function | Status | Note |
 | --- | --- | --- |
-| Panel status, system alerts, power supply, Ethernet | ✅ | |
+| Panel status, system alerts, power supply, Ethernet | ✅ | Ethernet traffic counters as optional sensors; the panel has no error or drop counters |
 | X-BUS devices | ✅ | |
 | Panel settings: system options and timers | ✅ | Read only; FlexC has no command to change them |
 | Panel clock | ✅ | |
