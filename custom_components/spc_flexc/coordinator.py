@@ -1740,7 +1740,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             return
         now = time.monotonic()
         read_at = getattr(self, "_ethernet_counters_read_at", None)
-        if read_at is not None and now - read_at < ETHERNET_COUNTER_INTERVAL:
+        if read_at is not None and now - read_at < ETHERNET_COUNTER_INTERVAL - 5:
             return
         self._ethernet_counters_read_at = now
         command = build_ethernet_status_command(

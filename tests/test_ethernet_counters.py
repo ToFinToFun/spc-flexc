@@ -102,10 +102,10 @@ async def test_read_at_most_once_per_interval() -> None:
     with patch(path, return_value=1000.0):
         await _read(coordinator)
     assert coordinator.state.ethernet_counters == COUNTERS
-    with patch(path, return_value=1000.0 + ETHERNET_COUNTER_INTERVAL - 1):
+    with patch(path, return_value=1000.0 + ETHERNET_COUNTER_INTERVAL - 6):
         await _read(coordinator)
     assert coordinator.client.async_send_flexml.await_count == 1
-    with patch(path, return_value=1000.0 + ETHERNET_COUNTER_INTERVAL):
+    with patch(path, return_value=1000.0 + ETHERNET_COUNTER_INTERVAL - 5):
         await _read(coordinator)
     assert coordinator.client.async_send_flexml.await_count == 2
 
