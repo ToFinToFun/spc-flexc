@@ -32,6 +32,7 @@ from .const import (
     DOOR_DISCOVERY_MAX_ID,
     ENGINEER_IDLE_LOGOUT,
     ETHERNET_COUNTER_INTERVAL,
+    ETHERNET_COUNTER_MARGIN,
     XBUS_POLL_INTERVAL,
     XBUS_POLL_PHASE,
     XBUS_TAMPER_INHIBIT_MASK,
@@ -1740,7 +1741,10 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             return
         now = time.monotonic()
         read_at = getattr(self, "_ethernet_counters_read_at", None)
-        if read_at is not None and now - read_at < ETHERNET_COUNTER_INTERVAL - 5:
+        if (
+            read_at is not None
+            and now - read_at < ETHERNET_COUNTER_INTERVAL - ETHERNET_COUNTER_MARGIN
+        ):
             return
         self._ethernet_counters_read_at = now
         command = build_ethernet_status_command(
@@ -2717,6 +2721,10 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self._schedule_discovery()
             return self.state
         except FlexCError as err:
+            # No usable transport: do not keep showing old Ethernet counters,
+            # and read them again as soon as the panel answers.
+            self.state.ethernet_counters = {}
+            self._ethernet_counters_read_at = None
             raise UpdateFailed(f"FlexC update failed: {err}") from err
 
     @property

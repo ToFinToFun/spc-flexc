@@ -210,3 +210,30 @@ async def test_reply_after_the_last_sensor_was_disabled_is_dropped() -> None:
     coordinator.client.async_send_flexml = disabled_while_reading
     await _read(coordinator)
     assert coordinator.state.ethernet_counters == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_update_clears_the_counters_and_reads_again_next_time() -> None:
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    from custom_components.spc_flexc.flexc.connection import FlexCConnectionError
+
+    class _Lock:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *exc):
+            return False
+
+    coordinator = MagicMock()
+    coordinator.state = SpcState()
+    coordinator.state.ethernet_counters = dict(COUNTERS)
+    coordinator._ethernet_counters_read_at = 1000.0
+    coordinator._client_operation_lock = _Lock()
+    coordinator.client.async_ensure_connected = AsyncMock(
+        side_effect=FlexCConnectionError("gone")
+    )
+    with pytest.raises(UpdateFailed):
+        await SpcFlexCCoordinator._async_update_data(coordinator)
+    assert coordinator.state.ethernet_counters == {}
+    assert coordinator._ethernet_counters_read_at is None
