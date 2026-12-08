@@ -178,3 +178,35 @@ def test_sensors() -> None:
     for sensor in sensors:
         assert sensor.available is True
         assert sensor.native_value == COUNTERS[sensor.entity_description.key]
+
+
+def test_parse_rejects_non_ascii_digits() -> None:
+    # "²".isdigit() is True, but int("²") raises.
+    reply = REPLY.replace('TX_BYTES="596231074"', 'TX_BYTES="5²"')
+    assert "TX_BYTES" not in parse_ethernet_counters(reply)
+
+
+@pytest.mark.asyncio
+async def test_unsupported_reply_after_a_reconnect_keeps_the_new_session() -> None:
+    coordinator = _coordinator(generation=1)
+
+    async def reconnect_then_unsupported(_command):
+        coordinator.client.session_generation = 2
+        return _reply("65")
+
+    coordinator.client.async_send_flexml = reconnect_then_unsupported
+    await _read(coordinator)
+    assert coordinator._ethernet_unsupported_generation == 2
+
+
+@pytest.mark.asyncio
+async def test_reply_after_the_last_sensor_was_disabled_is_dropped() -> None:
+    coordinator = _coordinator()
+
+    async def disabled_while_reading(_command):
+        coordinator._ethernet_counter_listeners = 0
+        return REPLY
+
+    coordinator.client.async_send_flexml = disabled_while_reading
+    await _read(coordinator)
+    assert coordinator.state.ethernet_counters == {}

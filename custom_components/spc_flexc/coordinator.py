@@ -1755,7 +1755,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         except FlexMLError as err:
             self.state.ethernet_counters = {}
             if is_status_panel_unsupported(err):
-                self._ethernet_unsupported_generation = generation
+                # The read may have reconnected: the session that answered.
+                self._ethernet_unsupported_generation = self.client.session_generation
                 _LOGGER.info(
                     "GET_ETHERNET_STATUS not available until the next FlexC "
                     "session: %s",
@@ -1764,6 +1765,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             else:
                 _LOGGER.debug("Ignoring unreadable GET_ETHERNET_STATUS reply: %s", err)
             return
+        if getattr(self, "_ethernet_counter_listeners", 0) <= 0:
+            return  # The last sensor was disabled during the read.
         self.state.ethernet_counters = counters
 
     def _schedule_panel_status_refresh(self) -> None:
