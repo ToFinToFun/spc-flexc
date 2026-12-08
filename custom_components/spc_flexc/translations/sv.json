@@ -353,6 +353,18 @@
       },
       "wireless_zone_sensor": {
         "name": "Sektion {zone_id} {zone_name} – Trådlös givare"
+      },
+      "ethernet_tx_packets": {
+        "name": "Ethernet skickade paket"
+      },
+      "ethernet_tx_bytes": {
+        "name": "Ethernet skickad data"
+      },
+      "ethernet_rx_packets": {
+        "name": "Ethernet mottagna paket"
+      },
+      "ethernet_rx_bytes": {
+        "name": "Ethernet mottagen data"
       }
     },
     "button": {

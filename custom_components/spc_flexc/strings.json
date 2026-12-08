@@ -353,6 +353,18 @@
       },
       "wireless_zone_sensor": {
         "name": "Zone {zone_id} {zone_name} – Wireless detector"
+      },
+      "ethernet_tx_packets": {
+        "name": "Ethernet packets sent"
+      },
+      "ethernet_tx_bytes": {
+        "name": "Ethernet data sent"
+      },
+      "ethernet_rx_packets": {
+        "name": "Ethernet packets received"
+      },
+      "ethernet_rx_bytes": {
+        "name": "Ethernet data received"
       }
     },
     "button": {

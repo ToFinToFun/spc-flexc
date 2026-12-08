@@ -91,6 +91,18 @@
       },
       "xbus_isolate_raw": {
         "name": "Isolamento grezzo"
+      },
+      "ethernet_tx_packets": {
+        "name": "Pacchetti Ethernet inviati"
+      },
+      "ethernet_tx_bytes": {
+        "name": "Dati Ethernet inviati"
+      },
+      "ethernet_rx_packets": {
+        "name": "Pacchetti Ethernet ricevuti"
+      },
+      "ethernet_rx_bytes": {
+        "name": "Dati Ethernet ricevuti"
       }
     }
   },

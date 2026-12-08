@@ -369,3 +369,6 @@ class SpcState:
     # VERIFY_USER_ON_PANEL answer for the command login.
     command_login: dict[str, Any] = field(default_factory=dict)
     ethernet: dict[str, str] = field(default_factory=dict)
+    # GET_ETHERNET_STATUS traffic counters; read only while a counter sensor
+    # is enabled.
+    ethernet_counters: dict[str, int] = field(default_factory=dict)

@@ -69,6 +69,7 @@ def _coordinator_stub() -> MagicMock:
     coordinator.client.async_ensure_connected = AsyncMock()
     coordinator.client.async_wait_for_event_resync = AsyncMock(return_value=0.0)
     coordinator._async_read_panel_status_locked = AsyncMock()
+    coordinator._async_read_ethernet_counters_locked = AsyncMock()
     coordinator._async_read_calendars_locked = AsyncMock()
     coordinator._async_read_intruder_config_locked = AsyncMock()
     coordinator._async_read_users_locked = AsyncMock()

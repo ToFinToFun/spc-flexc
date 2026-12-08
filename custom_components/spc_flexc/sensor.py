@@ -15,6 +15,7 @@ from homeassistant.const import (
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfFrequency,
+    UnitOfInformation,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
@@ -88,6 +89,35 @@ DESCRIPTIONS = (
 )
 
 
+# GET_ETHERNET_STATUS traffic counters. They start again from 0 when the panel
+# restarts (and probably wrap at 2**32), which TOTAL_INCREASING treats as a
+# reset.
+ETHERNET_COUNTER_DESCRIPTIONS = (
+    SensorEntityDescription(
+        key="TX_PACKETS",
+        translation_key="ethernet_tx_packets",
+        native_unit_of_measurement="packets",
+    ),
+    SensorEntityDescription(
+        key="TX_BYTES",
+        translation_key="ethernet_tx_bytes",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+    ),
+    SensorEntityDescription(
+        key="RX_PACKETS",
+        translation_key="ethernet_rx_packets",
+        native_unit_of_measurement="packets",
+    ),
+    SensorEntityDescription(
+        key="RX_BYTES",
+        translation_key="ethernet_rx_bytes",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -109,6 +139,10 @@ async def async_setup_entry(
             SpcPirSlowReadDiagnosticSensor(coordinator),
             SpcInhibitedIsolatedSensor(coordinator),
             SpcUnknownCardsSensor(coordinator),
+        ]
+        + [
+            SpcEthernetCounterSensor(coordinator, description)
+            for description in ETHERNET_COUNTER_DESCRIPTIONS
         ]
     )
     known_ats: set[int] = set()
@@ -1270,3 +1304,37 @@ class SpcXBusInventorySensor(SpcXBusSensorBase):
     def native_value(self) -> int | None:
         device = self.coordinator.data.xbus_devices.get(self.serial_number)
         return None if device is None else getattr(device, self.field)
+
+
+class SpcEthernetCounterSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
+    """One Ethernet traffic counter of the panel; disabled by default."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(
+        self, coordinator: SpcFlexCCoordinator, description: SensorEntityDescription
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{entry_id(coordinator)}_{description.translation_key}"
+        self._attr_device_info = build_device_info(coordinator)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # Only enabled sensors get here, so the counters are read only while
+        # one of them is enabled.
+        self.async_on_remove(self.coordinator.register_ethernet_counter_listener())
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self.entity_description.key in self.coordinator.data.ethernet_counters
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        return self.coordinator.data.ethernet_counters.get(self.entity_description.key)
