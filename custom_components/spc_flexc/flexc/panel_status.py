@@ -147,8 +147,8 @@ ETHERNET_COUNTERS = ("TX_PACKETS", "TX_BYTES", "RX_PACKETS", "RX_BYTES")
 
 
 def build_ethernet_status_command(username: str, password: str) -> str:
-    """Build GET_ETHERNET_STATUS."""
-    return _build_command_envelope("<GET_ETHERNET_STATUS />", username, password)
+    """Build CMD_GET_ETHERNET_STATUS."""
+    return _build_command_envelope("<CMD_GET_ETHERNET_STATUS />", username, password)
 
 
 def parse_ethernet_counters(response: str) -> dict[str, int]:

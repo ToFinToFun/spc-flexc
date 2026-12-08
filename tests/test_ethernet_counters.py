@@ -38,7 +38,7 @@ COUNTERS = {
 
 
 def test_build_command() -> None:
-    assert "<GET_ETHERNET_STATUS />" in build_ethernet_status_command("u", "p")
+    assert "<CMD_GET_ETHERNET_STATUS />" in build_ethernet_status_command("u", "p")
 
 
 def test_parse_keeps_only_the_counters() -> None:
