@@ -10,12 +10,21 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-11
+
+First stable release. Everything the reference panel offers through FlexC
+is in place; what is deliberately left out, and why, is in
+`docs/CAPABILITIES.md` and `docs/STATUS.md`.
+
 ### Added
 
 - Ethernet traffic counters: four diagnostic sensors, disabled by default,
   for packets and bytes sent and received (`GET_ETHERNET_STATUS`). Read with
   the panel update every 5 minutes and only while one of them is enabled;
   `total_increasing`, so a panel restart counts as a reset.
+- The card's technical System view shows the Ethernet counters, formatted
+  in the user's language (for example 2.41 GB, 1 234 567 packets), with a
+  hint on how to enable them (card 1.2.14, from upstream v1.1.11-beta.9/10).
 
 ### Documentation
 
