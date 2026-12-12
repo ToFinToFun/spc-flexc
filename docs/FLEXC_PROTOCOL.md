@@ -357,6 +357,15 @@ PIN changes checked 2026-12-06 on test user 95 (panel set to 4-digit PINs,
   and the read-back still matches because it compares the encoded value that
   was sent. The panel's PIN login check below catches it, so the
   integration checks the current PIN that way before anything is sent.
+- **A stored key decodes every later PIN of that user number** (checked
+  2026-12-12): test user 95 was deleted, then created again on the web page
+  with a new PIN that Home Assistant never saw. `GET_USER_CONFIG` `PIN` XOR
+  the key stored for 95 on 2026-12-07 gave a PIN of the panel's length that
+  the panel accepted at the login check (one attempt, the PIN was not
+  shown). So the key is as sensitive as the PIN: with FlexC access it reveals
+  the current PIN and every future one of that number, across delete and
+  re-add, and it can't be changed. Forgetting it only removes it from Home
+  Assistant, not from backups.
 - The stored keys of four user numbers are all different and are not the
   user number in any simple form, so each key has to be learnt from a known
   PIN of that user number.
