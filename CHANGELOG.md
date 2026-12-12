@@ -10,6 +10,8 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-12
+
 ### Changed
 
 - Keeping the panel clock in sync now runs last in the panel update, after the alarm state, and only on an offset read in that update; a failure (also a timeout) is only logged and never fails the update.
