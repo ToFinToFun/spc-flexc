@@ -35,16 +35,20 @@ async def test_keep_clock_in_sync_only_when_off_and_not_too_often() -> None:
     coordinator = SpcFlexCCoordinator.__new__(SpcFlexCCoordinator)
     coordinator.entry = SimpleNamespace(options={})
     coordinator.client = MagicMock(command_username="u", command_password="p")
-    coordinator.client.async_send_flexml = AsyncMock(
-        return_value='<FLEXML_REPLY VER="1.0"><REPLY_SET_CLOCK RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
-    )
+
+    async def send(command):
+        command()  # built when it goes out, as the FlexC client does
+        return '<FLEXML_REPLY VER="1.0"><REPLY_SET_CLOCK RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
+
+    coordinator.client.async_send_flexml = AsyncMock(side_effect=send)
     coordinator.state = SimpleNamespace(panel=SimpleNamespace(clock_offset=2))
     await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 0  # within 3 s
     coordinator.state.panel.clock_offset = -58
     await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 1
-    assert coordinator.state.panel.clock_offset == 0
+    # Not assumed: the next panel update reads the clock again.
+    assert coordinator.state.panel.clock_offset == -58
     coordinator.state.panel.clock_offset = -30
     await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 1  # once an hour

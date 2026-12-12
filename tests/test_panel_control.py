@@ -2,14 +2,18 @@
 
 import time
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock
+from functools import partial
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
-from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+from custom_components.spc_flexc.flexc.connection import (
+    FlexCCommandTimeout,
+    FlexCConnectionError,
+)
 from custom_components.spc_flexc.flexc.flexml import FlexMLError, FlexMLReplyError
 from custom_components.spc_flexc.flexc.panel_control import (
     build_clear_all_alerts_command,
@@ -49,10 +53,21 @@ def _coordinator(reply: str | Exception) -> MagicMock:
     coordinator._client_operation_lock = asyncio.Lock()
     coordinator.client = MagicMock()
     coordinator.client.async_ensure_connected = AsyncMock()
-    if isinstance(reply, Exception):
-        coordinator.client.async_send_flexml = AsyncMock(side_effect=reply)
-    else:
-        coordinator.client.async_send_flexml = AsyncMock(return_value=reply)
+    coordinator.client.command_username = "u"
+    coordinator.client.command_password = "p"
+    coordinator.sent = []
+
+    async def send(command):
+        # Built when it goes out, as the FlexC client does.
+        coordinator.sent.append(command() if callable(command) else command)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    coordinator.client.async_send_flexml = AsyncMock(side_effect=send)
+    coordinator._set_clock_command = partial(
+        SpcFlexCCoordinator._set_clock_command, coordinator
+    )
     coordinator.async_request_refresh = AsyncMock()
     return coordinator
 
@@ -69,7 +84,7 @@ async def test_panel_commands_are_sent_once(method, command) -> None:
     coordinator = _coordinator(OK.format(command))
     await method(coordinator)
     coordinator.client.async_send_flexml.assert_awaited_once()
-    assert f"<CMD_{command}" in coordinator.client.async_send_flexml.call_args.args[0]
+    assert f"<CMD_{command}" in coordinator.sent[-1]
     coordinator.async_request_refresh.assert_awaited_once()
 
     failing = _coordinator(FlexCCommandTimeout("lost"))
@@ -370,3 +385,78 @@ async def test_engineer_login_survives_a_reload_in_memory() -> None:
     assert "spc_flexc_engineer_username" not in coordinator.entry.data
     await SpcFlexCCoordinator.async_engineer_logout(coordinator)
     assert coordinator.entry.entry_id not in sessions
+
+
+def _auto(reply, offset=30, options=None) -> MagicMock:
+    from types import SimpleNamespace
+
+    coordinator = _coordinator(reply)
+    coordinator.entry = SimpleNamespace(options=options or {})
+    coordinator.state = SimpleNamespace(panel=SimpleNamespace(clock_offset=offset))
+    coordinator._clock_synced_at = -1e9
+    coordinator._clock_sync_refused = False
+    return coordinator
+
+
+async def _keep(coordinator, monotonic=1e6):
+    with patch(
+        "custom_components.spc_flexc.coordinator.time.monotonic",
+        return_value=monotonic,
+    ):
+        await SpcFlexCCoordinator._async_keep_clock_in_sync_locked(coordinator)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [FlexCCommandTimeout("slow"), FlexCConnectionError("lost")]
+)
+async def test_automatic_clock_failure_is_logged_not_raised(error) -> None:
+    coordinator = _auto(error)
+    await _keep(coordinator)
+    await _keep(coordinator, monotonic=1e6 + 60)
+    coordinator.client.async_send_flexml.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["17", "65", "103"])
+async def test_automatic_clock_stops_on_not_available(code) -> None:
+    reply = (
+        f'<FLEXML_REPLY VER="1.0"><REPLY_SET_CLOCK RESULT="{code}" '
+        'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+    )
+    coordinator = _auto(reply)
+    await _keep(coordinator)
+    await _keep(coordinator, monotonic=1e6 + 7200)
+    coordinator.client.async_send_flexml.assert_awaited_once()
+    assert coordinator._clock_sync_refused is True
+
+
+@pytest.mark.asyncio
+async def test_manual_clock_starts_the_interval_and_resumes_after_refusal() -> None:
+    coordinator = _auto(OK.format("SET_CLOCK"))
+    coordinator._clock_sync_refused = True
+    with patch(
+        "custom_components.spc_flexc.coordinator.time.monotonic", return_value=1e6
+    ):
+        await SpcFlexCCoordinator.async_set_panel_clock(coordinator)
+    assert coordinator._clock_synced_at == 1e6
+    assert coordinator._clock_sync_refused is False
+    coordinator.client.async_send_flexml.reset_mock()
+    await _keep(coordinator, monotonic=1e6 + 60)
+    coordinator.client.async_send_flexml.assert_not_awaited()
+
+
+def test_clock_time_is_taken_when_the_command_goes_out() -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    coordinator = _coordinator(OK.format("SET_CLOCK"))
+    later = datetime(2026, 12, 11, 12, 0, 7, tzinfo=ZoneInfo("Europe/Stockholm"))
+    sent: list = []
+    build = SpcFlexCCoordinator._set_clock_command(coordinator, sent)
+    with patch(
+        "custom_components.spc_flexc.coordinator.dt_util.now", return_value=later
+    ):
+        command = build()
+    assert 'TIME="12000711122026"' in command
+    assert sent == [later]

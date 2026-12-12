@@ -1273,3 +1273,27 @@ def test_auto_assigned_account_transition_on_first_poll_is_not_identity_warning(
     assert client._session_identity is not None
     assert client._session_identity[0] == 12345678
     assert "identity changed: field=spt_account" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_command_function_is_built_after_the_wait_for_context() -> None:
+    """A command carrying the time is built only when it goes out."""
+    client = _client()
+    client.async_ensure_connected = AsyncMock()
+    client._send_wire = AsyncMock()
+    client._build_outbound_data = MagicMock(return_value=b"command")
+    client._command_context = None
+    client._context_event.clear()
+    build = MagicMock(return_value="<FLEXML/>")
+
+    task = asyncio.create_task(client.async_send_flexml(build))
+    await asyncio.sleep(0)
+    build.assert_not_called()
+
+    client._command_context = _message()
+    client._context_event.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    build.assert_called_once()
+    client._pending_reply.set_result("<REPLY/>")
+    assert await task == "<REPLY/>"

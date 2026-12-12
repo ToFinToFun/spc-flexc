@@ -12,6 +12,10 @@ v1.1.5-beta.17. For the history before that, see the
 
 ### Changed
 
+- Keeping the panel clock in sync now runs last in the panel update, after the alarm state, and only on an offset read in that update; a failure (also a timeout) is only logged and never fails the update.
+- The time sent with `CMD_SET_CLOCK` is taken when the command goes out, so a wait for the connection can't make it late.
+- A panel that answers `SET_CLOCK` with `17`, `65` or `103` is no longer asked every hour; a successful `set_clock` action resumes it. The action also starts the hourly interval.
+- The Clock offset sensor is no longer set to 0 after an automatic setting; it shows the panel's real offset at the next update.
 - The clock option is now called **Keep the panel clock in sync with Home Assistant**, with the option key `keep_clock_in_sync` (was `keep_clock_right`), as in the upstream pull request. A saved setting under the old key is not carried over; the option is on again until turned off.
 
 ## [2.0.0] - 2026-12-11

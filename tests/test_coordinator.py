@@ -583,14 +583,23 @@ async def test_update_data_refreshes_discovered_panel_objects() -> None:
     coordinator.client.async_get_flexc_ats_status = AsyncMock(
         return_value={"ats": {"ATS_ID": "2", "ATS_NAME": "FlexC"}, "atps": []}
     )
-    coordinator.client.async_get_area_status = AsyncMock(
-        return_value=[{"AREA_ID": "1", "AREA_NAME": "Home", "MODE": "0"}]
+    order: list[str] = []
+
+    async def areas(_ids):
+        order.append("areas")
+        return [{"AREA_ID": "1", "AREA_NAME": "Home", "MODE": "0"}]
+
+    coordinator.client.async_get_area_status = AsyncMock(side_effect=areas)
+    coordinator._async_keep_clock_in_sync_locked = AsyncMock(
+        side_effect=lambda: order.append("clock")
     )
 
     state = await SpcFlexCCoordinator._async_update_data(coordinator)
 
     assert state is coordinator.state
     assert state.panel.installation_name == "Home"
+    # The optional clock setting comes last, after the alarm state.
+    assert order == ["areas", "clock"]
     assert state.ats[2].name == "FlexC"
     assert state.areas[1].name == "Home"
     assert state.faults.rf_jamming is False
@@ -614,6 +623,8 @@ async def test_update_data_ignores_unavailable_detected_ats_and_reschedules() ->
     await SpcFlexCCoordinator._async_update_data(coordinator)
 
     coordinator._schedule_discovery.assert_called_once_with()
+    # No summary in this update: the clock is not set on an old offset.
+    coordinator._async_keep_clock_in_sync_locked.assert_not_awaited()
 
 
 @pytest.mark.asyncio

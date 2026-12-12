@@ -806,18 +806,7 @@ Services that change the panel (each command is sent once, never retried):
 | `spc_flexc.set_clock` | `CMD_SET_CLOCK` | Sets the panel clock to Home Assistant's local time |
 | `spc_flexc.clear_alerts` | `CMD_CLEAR_ALL_ALERTS` | Clears all system alerts |
 
-Example: keep the panel clock right every night.
-
-```yaml
-triggers:
-  - trigger: time
-    at: "03:30:00"
-conditions:
-  - condition: template
-    value_template: "{{ states('sensor.spc_clock_offset') | int(0) | abs > 10 }}"
-actions:
-  - action: spc_flexc.set_clock
-```
+**Keep the panel clock in sync with Home Assistant** (integration options, on by default): the **Clock offset** sensor shows the panel clock minus Home Assistant's time, read with every panel update. When it is more than 3 seconds off, the panel clock is set to Home Assistant's time, at most once an hour (`CLOCK_SYNC_LIMIT`, `CLOCK_SYNC_INTERVAL` in `const.py`). It runs last in the panel update, after the alarm state, and only on an offset read in that update. The command is never repeated within the hour, and a failure is only logged. The time is taken when the command goes out. A `set_clock` action also starts the hour. If the panel answers that the command is not available or not permitted (`17`, `65`, `103`), it is not asked again until the integration is reloaded or a `set_clock` action succeeds. The hour is kept in memory, so the first update after a restart can set the clock. Each setting adds event 7002 to the panel's system log.
 
 ---
 
