@@ -77,7 +77,7 @@ def _coordinator_stub() -> MagicMock:
     coordinator._async_check_login_locked = AsyncMock()
     coordinator._async_read_wireless_locked = AsyncMock()
     coordinator._async_read_unknown_cards_locked = AsyncMock()
-    coordinator._async_keep_clock_right_locked = AsyncMock()
+    coordinator._async_keep_clock_in_sync_locked = AsyncMock()
     return coordinator
 
 

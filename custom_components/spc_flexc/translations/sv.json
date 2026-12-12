@@ -605,11 +605,11 @@
         "data": {
           "user_aliases": "Ersättningsnamn för användare",
           "show_in_sidebar": "Visa SPC-appen i sidomenyn",
-          "keep_clock_right": "Håll centralens klocka rätt"
+          "keep_clock_in_sync": "Håll centralens klocka i synk med Home Assistant"
         },
         "data_description": {
           "show_in_sidebar": "Alla SPC-kort med flikar (översikt, användare, profiler, kalendrar, loggar, aktivitet, system) som en sida i Home Assistants sidomeny, för administratörer.",
-          "keep_clock_right": "När centralens klocka går mer än 3 sekunder fel (en central som följer elnätet driver) ställs den efter Home Assistants tid, högst en gång i timmen."
+          "keep_clock_in_sync": "När centralens klocka går mer än 3 sekunder fel (en central som följer elnätet driver) ställs den efter Home Assistants tid, högst en gång i timmen."
         }
       },
       "doors": {

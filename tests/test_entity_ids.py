@@ -26,7 +26,7 @@ def test_add_entities_sets_suggested_ids_only_when_missing() -> None:
     assert added == [new, preset]
 
 
-async def test_keep_clock_right_only_when_off_and_not_too_often() -> None:
+async def test_keep_clock_in_sync_only_when_off_and_not_too_often() -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -39,16 +39,16 @@ async def test_keep_clock_right_only_when_off_and_not_too_often() -> None:
         return_value='<FLEXML_REPLY VER="1.0"><REPLY_SET_CLOCK RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
     )
     coordinator.state = SimpleNamespace(panel=SimpleNamespace(clock_offset=2))
-    await coordinator._async_keep_clock_right_locked()
+    await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 0  # within 3 s
     coordinator.state.panel.clock_offset = -58
-    await coordinator._async_keep_clock_right_locked()
+    await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 1
     assert coordinator.state.panel.clock_offset == 0
     coordinator.state.panel.clock_offset = -30
-    await coordinator._async_keep_clock_right_locked()
+    await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 1  # once an hour
     coordinator._clock_synced_at = -1e9
-    coordinator.entry.options = {"keep_clock_right": False}
-    await coordinator._async_keep_clock_right_locked()
+    coordinator.entry.options = {"keep_clock_in_sync": False}
+    await coordinator._async_keep_clock_in_sync_locked()
     assert coordinator.client.async_send_flexml.await_count == 1  # switched off

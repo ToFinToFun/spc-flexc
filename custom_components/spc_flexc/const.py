@@ -27,12 +27,12 @@ CONF_USER_ALIASES = "user_aliases"
 CONF_DOOR_CONTROLLERS = "door_controllers"
 # Options: show the SPC app as a page in the sidebar (default on).
 CONF_SIDEBAR_PANEL = "show_in_sidebar"
-# Options: keep the panel clock right (default on). A panel that keeps time
+# Options: keep the panel clock in sync with Home Assistant (default on). A panel that keeps time
 # from the mains can drift up to about a minute. Checked with every panel
 # read; when it is more than CLOCK_SYNC_LIMIT seconds off, SET_CLOCK sets it
 # to Home Assistant's time, at most once per CLOCK_SYNC_INTERVAL seconds.
 # Each set adds "Datum och tid justerat" to the panel's system log.
-CONF_CLOCK_SYNC = "keep_clock_right"
+CONF_CLOCK_SYNC = "keep_clock_in_sync"
 CLOCK_SYNC_LIMIT = 3  # above the 1-2 s measurement noise
 CLOCK_SYNC_INTERVAL = 3600
 # Options: zone IDs on the wireless receiver (default: every zone that is on

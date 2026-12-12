@@ -10,6 +10,10 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+### Changed
+
+- The clock option is now called **Keep the panel clock in sync with Home Assistant**, with the option key `keep_clock_in_sync` (was `keep_clock_right`), as in the upstream pull request. A saved setting under the old key is not carried over; the option is on again until turned off.
+
 ## [2.0.0] - 2026-12-11
 
 First stable release. Everything the reference panel offers through FlexC

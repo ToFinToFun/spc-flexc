@@ -1820,7 +1820,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             )
         return parse_log(response, kind, dt_util.get_default_time_zone())
 
-    async def _async_keep_clock_right_locked(self) -> None:
+    async def _async_keep_clock_in_sync_locked(self) -> None:
         """Set the panel clock when it drifted (option, default on; lock held)."""
         if not self.entry.options.get(CONF_CLOCK_SYNC, True):
             return
@@ -2651,7 +2651,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                         summary, dt_util.get_default_time_zone()
                     )
                     self._check_configuration_change(previous_config)
-                    await self._async_keep_clock_right_locked()
+                    await self._async_keep_clock_in_sync_locked()
                 alerts = await async_retry_read_once(
                     self.client.async_get_alert_status,
                     description="reading panel alerts",

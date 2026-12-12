@@ -1285,11 +1285,11 @@
         "data": {
           "user_aliases": "User name overrides",
           "show_in_sidebar": "Show the SPC app in the sidebar",
-          "keep_clock_right": "Keep the panel clock right"
+          "keep_clock_in_sync": "Keep the panel clock in sync with Home Assistant"
         },
         "data_description": {
           "show_in_sidebar": "All SPC cards with tabs (overview, users, profiles, calendars, logs, activity, system) as a page in Home Assistant's sidebar, for administrators.",
-          "keep_clock_right": "When the panel clock is more than 3 seconds off (a panel that keeps time from the mains drifts), set it to Home Assistant's time, at most once an hour."
+          "keep_clock_in_sync": "When the panel clock is more than 3 seconds off (a panel that keeps time from the mains drifts), set it to Home Assistant's time, at most once an hour."
         }
       },
       "doors": {

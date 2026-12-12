@@ -500,11 +500,11 @@
         "data": {
           "user_aliases": "Alias des utilisateurs",
           "show_in_sidebar": "Afficher l'app SPC dans la barre latérale",
-          "keep_clock_right": "Garder l'horloge de la centrale à l'heure"
+          "keep_clock_in_sync": "Garder l'horloge de la centrale synchronisée avec Home Assistant"
         },
         "data_description": {
           "show_in_sidebar": "Toutes les cartes SPC avec onglets comme page de la barre latérale de Home Assistant, pour les administrateurs.",
-          "keep_clock_right": "Quand l'horloge de la centrale a plus de 3 secondes d'écart, la régler sur l'heure de Home Assistant, au plus une fois par heure."
+          "keep_clock_in_sync": "Quand l'horloge de la centrale a plus de 3 secondes d'écart, la régler sur l'heure de Home Assistant, au plus une fois par heure."
         }
       },
       "doors": {
