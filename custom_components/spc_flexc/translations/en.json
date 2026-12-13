@@ -647,7 +647,7 @@
         },
         "id": {
           "name": "ID",
-          "description": "Door number for the access log, zone number for the zone log, ATS number for the ATS event log."
+          "description": "Door number for the access log, zone number for the zone log, ATS number for the ATS event log, a detector's radio ID for the wireless log (empty: every known detector)."
         },
         "limit": {
           "name": "Limit",

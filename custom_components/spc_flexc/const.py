@@ -71,6 +71,13 @@ XBUS_POLL_PHASE = 5.0
 ETHERNET_COUNTER_INTERVAL = 300.0
 ETHERNET_COUNTER_MARGIN = 5.0
 
+# The wireless log is read per detector (one command each), with the panel
+# update but at most every WIRELESS_LOG_INTERVAL seconds; detectors report in
+# about every half hour, and zone status shows a tamper at once anyway.
+WIRELESS_LOG_INTERVAL = 300.0
+# Wireless log STATUS values seen on an SPC4300 (web page wording).
+WIRELESS_STATUS = {0: "ok", 1: "tamper", 2: "alarm"}
+
 # Validated on a real X-BUS keypad with an active tamper fault.
 # Bit 0x0002 identifies the physical tamper input and its inhibit/isolate state.
 XBUS_TAMPER_INPUT_MASK = 0x0002

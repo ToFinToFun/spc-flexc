@@ -35,6 +35,8 @@ class LogKind:
     sub_id_attribute: str | None = None
     # Fixed attributes the panel needs but ignores.
     fixed_attributes: str = ""
+    # Sent as id_attribute when no id is given (the id is then optional).
+    default_id: int | None = None
 
 
 _EVENT_FIELDS: dict[str, tuple[str, str]] = {
@@ -98,13 +100,14 @@ LOG_KINDS: dict[str, LogKind] = {
             "RESISTANCE": ("resistance", "int"),
         },
     ),
-    # The panel answers 102 without attributes; any SENSOR_ID returns the
-    # whole wireless log (newest 30 lines of all sensors; checked on an
-    # SPC4300 with its built-in receiver, 2026-11-11). SENSOR_ID in a record
-    # is the sensor's radio ID.
+    # SENSOR_ID is the detector's radio ID: the panel returns that detector's
+    # own log (nothing for one it has never heard). An ID it does not know
+    # returns the log of its first detector instead, so a reader must keep
+    # only the lines of the radio ID it asked for. The panel answers 102
+    # without SENSOR_ID. Checked on an SPC4300 3.14.1, 2026-12-13.
     "wireless": LogKind(
         command="GET_WIRELESS_LOG",
-        id_attribute=None,
+        id_attribute="SENSOR_ID",
         reply_tag="REPLY_GET_WIRELESS_LOG",
         record_tag="WIRELESS_LOG_EVENT",
         time_field="TIME",
@@ -115,7 +118,7 @@ LOG_KINDS: dict[str, LogKind] = {
             "SIGNAL": ("signal", "int"),
             "RECEIVER_ID": ("receiver_id", "int"),
         },
-        fixed_attributes=' SENSOR_ID="1"',
+        default_id=1,
     ),
     "ats": LogKind(
         command="GET_FLEXC_ATS_EVENT_LOG",
@@ -196,6 +199,8 @@ def build_log_command(
     """Build the read command for one log."""
     log = LOG_KINDS[kind]
     attributes = ""
+    if object_id is None:
+        object_id = log.default_id
     if log.id_attribute is not None:
         if object_id is None:
             raise ValueError(f"The {kind} log needs {log.id_attribute}")

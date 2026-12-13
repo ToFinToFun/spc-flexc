@@ -542,7 +542,7 @@
         },
         "id": {
           "name": "ID",
-          "description": "Numéro de porte pour le journal d'accès, de zone pour le journal de zone, d'ATS pour le journal d'événements ATS."
+          "description": "Numéro de porte pour le journal d'accès, de zone pour le journal de zone, d'ATS pour le journal d'événements ATS, identifiant radio du détecteur pour le journal sans fil (vide : tous les détecteurs connus)."
         },
         "limit": {
           "name": "Limite",

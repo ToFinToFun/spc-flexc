@@ -27,12 +27,15 @@ from .const import (
     CONF_ENGINEER_PASSWORD,
     CONF_ENGINEER_USERNAME,
     CONF_USER_ALIASES,
+    CONF_WIRELESS_RADIO_IDS,
     DEFAULT_PANEL_INTERVAL,
     DOMAIN,
     DOOR_DISCOVERY_MAX_ID,
     ENGINEER_IDLE_LOGOUT,
     ETHERNET_COUNTER_INTERVAL,
     ETHERNET_COUNTER_MARGIN,
+    WIRELESS_LOG_INTERVAL,
+    WIRELESS_STATUS,
     XBUS_POLL_INTERVAL,
     XBUS_POLL_PHASE,
     XBUS_TAMPER_INHIBIT_MASK,
@@ -213,6 +216,23 @@ def _user_refusal_as_message() -> Iterator[None]:
         if err.code in _USER_REFUSALS:
             raise RefusedValueError(_USER_REFUSALS[err.code]) from err
         raise
+
+
+def _wireless_entry(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """The newest line of one detector's wireless log (records newest first)."""
+    if not records:
+        return {"heard": 0}
+    newest = records[0]
+    status = newest.get("status")
+    return {
+        "last_seen": newest.get("time"),
+        "signal": newest.get("signal"),
+        "battery": newest.get("battery"),
+        "status": status,
+        "status_text": WIRELESS_STATUS.get(status) if status is not None else None,
+        "receiver_id": newest.get("receiver_id"),
+        "heard": len(records),
+    }
 
 
 def _int_value(value: Any) -> int | None:
@@ -714,41 +734,80 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         return done
 
+    def _wireless_radio_ids(self) -> list[str]:
+        """Radio IDs to read: those set in the options, then those heard."""
+        configured = self.entry.options.get(CONF_WIRELESS_RADIO_IDS) or {}
+        radio_ids: list[str] = []
+        for radio_id in [*configured.values(), *self.state.wireless_sensors]:
+            radio_id = str(radio_id).strip()
+            if radio_id.isdigit() and radio_id not in radio_ids:
+                radio_ids.append(radio_id)
+        return radio_ids
+
+    async def _async_read_wireless_sensor_locked(
+        self, radio_id: str | None
+    ) -> list[dict[str, Any]]:
+        """Read one detector's wireless log, newest first (lock held).
+
+        Without a radio ID the panel returns its first detector's log, which
+        is how a first detector is found when none is known. With one, only
+        the lines of that radio ID are kept: the panel answers an ID it does
+        not know with its first detector's log.
+        """
+        command = build_log_command(
+            "wireless",
+            int(radio_id) if radio_id else None,
+            self.client.command_username,
+            self.client.command_password,
+        )
+        response = await async_retry_read_once(
+            partial(self.client.async_send_flexml, command),
+            description="reading the wireless log",
+        )
+        records = parse_log(response, "wireless", dt_util.get_default_time_zone())
+        if radio_id is None:
+            return records
+        return [r for r in records if str(r.get("radio_id") or "") == radio_id]
+
     async def _async_read_wireless_locked(self) -> None:
-        """Read the wireless log and keep the latest line of every sensor."""
+        """Read each wireless detector's log, at most every WIRELESS_LOG_INTERVAL.
+
+        Keeps the newest line of every detector. A detector the panel has
+        never heard keeps no line, only ``heard`` = 0.
+        """
         if getattr(self, "_wireless_unsupported", False):
             return
-        command = build_log_command(
-            "wireless", None, self.client.command_username, self.client.command_password
-        )
-        try:
-            response = await async_retry_read_once(
-                partial(self.client.async_send_flexml, command),
-                description="reading the wireless log",
-            )
-            records = parse_log(response, "wireless", dt_util.get_default_time_zone())
-        except FlexMLError as err:
-            _LOGGER.debug("No wireless log: %s", err)
-            self._wireless_unsupported = True
+        now = time.monotonic()
+        read_at = getattr(self, "_wireless_read_at", None)
+        if (
+            read_at is not None
+            and now - read_at < WIRELESS_LOG_INTERVAL - ETHERNET_COUNTER_MARGIN
+        ):
             return
+        self._wireless_read_at = now
+        radio_ids: list[str | None] = [*self._wireless_radio_ids()] or [None]
         sensors = dict(self.state.wireless_sensors)
-        heard: dict[str, int] = {}
-        for record in reversed(records):  # oldest first, newest wins
-            radio_id = str(record.get("radio_id") or "")
-            if not radio_id:
+        any_lines = False
+        for radio_id in radio_ids:
+            try:
+                records = await self._async_read_wireless_sensor_locked(radio_id)
+            except FlexMLError as err:
+                _LOGGER.debug("No wireless log: %s", err)
+                self._wireless_unsupported = True
+                return
+            any_lines = any_lines or bool(records)
+            if radio_id is None:
+                found = {str(r.get("radio_id") or "") for r in records}
+                for found_id in sorted(found - {""}):
+                    lines = [r for r in records if r.get("radio_id") == found_id]
+                    sensors[found_id] = _wireless_entry(lines)
                 continue
-            heard[radio_id] = heard.get(radio_id, 0) + 1
-            sensors[radio_id] = {
-                "last_seen": record.get("time"),
-                "signal": record.get("signal"),
-                "battery": record.get("battery"),
-                "status": record.get("status"),
-                "receiver_id": record.get("receiver_id"),
-            }
-        for radio_id, entry in sensors.items():
-            entry["heard"] = heard.get(radio_id, 0)
+            if records or radio_id not in sensors:
+                sensors[radio_id] = _wireless_entry(records)
+            else:
+                sensors[radio_id] = {**sensors[radio_id], "heard": 0}
         self.state.wireless_sensors = sensors
-        self.state.wireless_receiver = self.state.wireless_receiver or bool(records)
+        self.state.wireless_receiver = self.state.wireless_receiver or any_lines
 
     async def _async_check_login_locked(self) -> None:
         """Ask the panel about the command login once (VERIFY_USER_ON_PANEL).
@@ -1805,7 +1864,31 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
     async def async_read_log(
         self, kind: str, object_id: int | None = None, sub_id: int | None = None
     ) -> list[dict[str, Any]]:
-        """Read one panel log (read-only); records are returned newest first."""
+        """Read one panel log (read-only); records are returned newest first.
+
+        The wireless log is per detector: with a radio ID only that
+        detector's lines, without one the lines of every known detector.
+        """
+        if kind == "wireless":
+            async with self._client_operation_lock:
+                await self.client.async_ensure_connected()
+                radio_ids: list[str | None] = (
+                    [str(object_id)]
+                    if object_id is not None
+                    else [*self._wireless_radio_ids()] or [None]
+                )
+                records: list[dict[str, Any]] = []
+                for radio_id in radio_ids:
+                    records += await self._async_read_wireless_sensor_locked(radio_id)
+            # Newest first across detectors; lines without a time last.
+            return sorted(
+                records,
+                key=lambda r: (
+                    r.get("time") is not None,
+                    datetime.fromisoformat(r["time"]) if r.get("time") else None,
+                ),
+                reverse=True,
+            )
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             command = build_log_command(

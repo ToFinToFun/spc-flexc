@@ -589,6 +589,7 @@ class SpcWirelessSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
             "signal": entry.get("signal"),
             "battery": entry.get("battery"),
             "status": entry.get("status"),
+            "status_text": entry.get("status_text"),
             "receiver_id": entry.get("receiver_id"),
             "lines_in_latest_log": entry.get("heard"),
         }

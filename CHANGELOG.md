@@ -10,6 +10,19 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-13
+
+### Fixed
+
+- Wireless detectors: the wireless log is now read per detector, by its radio
+  ID. Before, only the panel's first detector was ever read, so the sensors of
+  all other detectors stayed empty. Each detector's sensor now shows when it
+  was last heard, its signal, battery and status, with the status also as
+  text (`ok`, `tamper`, `alarm`). The log is read at most every five minutes
+  (one command per detector); detectors report about every half hour.
+- `get_log` `wireless`: `id` is a detector's radio ID; without it, the lines
+  of every known detector.
+
 ## [2.0.1] - 2026-12-12
 
 ### Changed

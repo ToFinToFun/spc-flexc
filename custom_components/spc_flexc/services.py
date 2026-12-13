@@ -77,7 +77,10 @@ GET_LOG_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
         vol.Required(ATTR_LOG): vol.In(sorted(LOG_KINDS)),
-        vol.Optional(ATTR_ID): vol.All(vol.Coerce(int), vol.Range(min=1, max=999)),
+        # Up to 999 for doors, ATSs and zones; a wireless radio ID is longer.
+        vol.Optional(ATTR_ID): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=99_999_999)
+        ),
         vol.Optional(ATTR_ATP): vol.All(vol.Coerce(int), vol.Range(min=1, max=16)),
         vol.Optional(ATTR_LIMIT, default=DEFAULT_LIMIT): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=2000)
@@ -125,7 +128,7 @@ async def _async_get_log(hass: HomeAssistant, call: ServiceCall) -> ServiceRespo
     kind: str = call.data[ATTR_LOG]
     object_id: int | None = call.data.get(ATTR_ID)
     log = LOG_KINDS[kind]
-    if log.id_attribute is not None and object_id is None:
+    if log.id_attribute is not None and log.default_id is None and object_id is None:
         raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key="log_needs_id",

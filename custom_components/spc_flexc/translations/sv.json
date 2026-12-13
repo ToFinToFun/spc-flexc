@@ -647,7 +647,7 @@
         },
         "id": {
           "name": "ID",
-          "description": "Dörrnummer för passagelogg, sektionsnummer för sektionslogg, ATS-nummer för ATS-händelselogg."
+          "description": "Dörrnummer för passagelogg, sektionsnummer för sektionslogg, ATS-nummer för ATS-händelselogg, givarens radio-ID för trådlös logg (tomt: alla kända givare)."
         },
         "limit": {
           "name": "Max antal",
