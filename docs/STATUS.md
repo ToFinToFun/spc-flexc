@@ -131,13 +131,11 @@ The one list of what is open; kept up to date. Every function with its
 status is in [CAPABILITIES.md](CAPABILITIES.md).
 
 Open (2026-12-23):
-1. Install the local work in Home Assistant at the next batched restart
-   (section tamper with a missed `1300` cleared on a fresh read with all 0;
-   unknown cards read on event 3014 and chosen by their time to the
-   second). Then a live check at the next unknown card. Not observed: a
-   section tamper that waits for a keypad restore (set area, no
-   "Automatisk återställning"); expected alarm state 4 until restored.
-2. Release the fork (Marketplace) once item 1 is checked.
+1. Released as 2.0.3 and installed in Home Assistant via the Marketplace
+   (2026-12-23, one restart; no SPC errors, Ethernet counters back).
+   Left: a live check at the next unknown card. Not observed: a section
+   tamper that waits for a keypad restore (set area, no "Automatisk
+   återställning"); expected alarm state 4 until restored.
 3. Upstream PR #68: merge upstream main again (moved on with #72-#74),
    re-run the checks and the review, check new upstream replies, then push
    and reply with Jerry's OK.
