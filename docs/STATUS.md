@@ -136,13 +136,16 @@ Open (2026-12-23):
    Left: a live check at the next unknown card. Not observed: a section
    tamper that waits for a keypad restore (set area, no "Automatisk
    återställning"); expected alarm state 4 until restored.
-3. Upstream PR #68: merge upstream main again (moved on with #72-#74),
-   re-run the checks and the review, check new upstream replies, then push
-   and reply with Jerry's OK.
-4. Wireless write-up for upstream: draft in local/upstream-drafts; post
-   with Jerry's OK.
-5. Clean-up after the release: the old version's backup on Home Assistant
-   (`/tmp/spc_flexc_backup_v2.0.2`). Test user 95 stays (it existed before).
+3. Upstream PR #68: review reply posted 2026-12-23 (issuecomment-8007427561)
+   with the branch merged with upstream main and pushed (cc16b3f; all
+   opt-in, calendar platform only with the option, back-off after lost
+   connections, stale vs fresh, DST). Waiting for the maintainer's bench
+   tests; we offered to go through his hardware list side by side.
+4. Wireless: told the maintainer in #41 (discussioncomment-20671057) that a
+   first version is running here; the write-up (local/upstream-drafts)
+   is posted when he asks.
+Test user 95 stays (it existed before). The old version's backup on Home
+Assistant was removed 2026-12-23.
 
 Open question, nothing to build now: how the panel resends events after a
 Home Assistant restart or a new FlexC session (not observed; the two
