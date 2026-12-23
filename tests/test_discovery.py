@@ -45,3 +45,29 @@ async def test_zone_discovery_keeps_holes_and_stops_at_102() -> None:
     assert 'ZONE_ID="8"' in first_command
     assert 'ZONE_ID="9"' in second_command
     assert 'ZONE_ID="16"' in second_command
+
+
+@pytest.mark.asyncio
+async def test_discovery_lets_priority_commands_in_between_batches() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.spc_flexc.flexc import discovery
+
+    client = MagicMock()
+    client.command_username = "u"
+    client.command_password = "p"
+    client.async_send_flexml = AsyncMock(return_value="reply")
+    results = iter([False, False, True])
+    parser = MagicMock(
+        side_effect=lambda _r: MagicMock(statuses=[], boundary_reached=next(results))
+    )
+    between = AsyncMock()
+    await discovery._async_discover_statuses(
+        client,
+        maximum_id=10_000,
+        builder=lambda ids, u, p: "cmd",
+        parser=parser,
+        between=between,
+    )
+    assert client.async_send_flexml.await_count == 3
+    assert between.await_count == 2  # before the 2nd and 3rd batch only

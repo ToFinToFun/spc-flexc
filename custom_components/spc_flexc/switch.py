@@ -6,6 +6,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .coordinator import panel_reachable
 from .entity_action import async_entity_action, async_require_admin
 from .entity_ids import with_spc_entity_ids
 from .flexc.device import (
@@ -41,6 +42,8 @@ class SpcZoneInhibitionSwitch(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         zone = self.coordinator.data.zones.get(self.zone_id)
         return zone is not None and zone.inhibited is not None
 
@@ -87,6 +90,8 @@ class SpcZoneIsolationSwitch(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         zone = self.coordinator.data.zones.get(self.zone_id)
         return zone is not None and zone.isolated is not None
 
@@ -134,6 +139,8 @@ class SpcMappingGateSwitch(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         mapping_gate = self.coordinator.data.mapping_gates.get(self.mg_id)
         return mapping_gate is not None and mapping_gate.state is not None
 
@@ -224,6 +231,8 @@ class SpcSystemAlertControlSwitch(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._state() is not None
 
     @property

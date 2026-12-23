@@ -136,10 +136,15 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
 
   _profileChecks(selected) {
     const box = spcEl("div", { className: "checks" });
-    for (const profile of this._profiles()) {
+    // The user's own profiles are always shown, also when the profile
+    // list could not be read: a box not shown would be saved as removed.
+    const known = this._profiles();
+    const ids = new Set(known.map((p) => p.profile_id));
+    const all = [...known, ...selected.filter((id) => !ids.has(id)).map((id) => ({ profile_id: id, name: "" }))];
+    for (const profile of all) {
       const input = spcEl("input", { type: "checkbox", value: String(profile.profile_id) });
       input.checked = selected.includes(profile.profile_id);
-      box.append(spcEl("label", {}, [input, `${profile.profile_id}: ${profile.name}`]));
+      box.append(spcEl("label", {}, [input, `${profile.profile_id}: ${profile.name || ""}`]));
     }
     return box;
   }
@@ -229,11 +234,22 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
       const data = { user_id: user.user_id };
       if (name.value.trim() && name.value.trim() !== user.name) data.name = name.value.trim();
       const chosen = this._checked(profiles);
-      if (chosen.join() !== (user.profiles || []).join()) data.profiles = chosen;
+      // Only what was ticked or unticked here: the user's other profiles
+      // stay as the panel has them when the change is made.
+      const had = user.profiles || [];
+      const added = chosen.filter((p) => !had.includes(p));
+      const removed = had.filter((p) => !chosen.includes(p));
+      if (added.length) data.add_profiles = added;
+      if (removed.length) data.remove_profiles = removed;
       if (!dates.limited.checked && user.valid_from) data.no_date_limit = true;
-      if (dates.limited.checked && (dates.start.value !== (user.valid_from || "") || dates.end.value !== (user.valid_until || ""))) {
+      if (dates.limited.checked && !user.valid_from) {
+        // A new validity period needs both dates.
         data.valid_from = dates.start.value;
         data.valid_until = dates.end.value;
+      } else if (dates.limited.checked) {
+        // Only the date changed here: the other is kept as the panel has it.
+        if (dates.start.value !== (user.valid_from || "")) data.valid_from = dates.start.value;
+        if (dates.end.value !== (user.valid_until || "")) data.valid_until = dates.end.value;
       }
       const number = card.input.value.trim() || "0";
       if (number !== (user.card_number || "0")) data.card_number = number;

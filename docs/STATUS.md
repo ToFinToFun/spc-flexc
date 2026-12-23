@@ -130,8 +130,31 @@ global ID (`0` = local); not confirmed.
 The one list of what is open; kept up to date. Every function with its
 status is in [CAPABILITIES.md](CAPABILITIES.md).
 
-Nothing is open for the reference installation. Left as it is (decided
-2026-12-07):
+Open (2026-12-23):
+1. Install the local work in Home Assistant at the next batched restart
+   (section tamper with a missed `1300` cleared on a fresh read with all 0;
+   unknown cards read on event 3014 and chosen by their time to the
+   second). Then a live check at the next unknown card. Not observed: a
+   section tamper that waits for a keypad restore (set area, no
+   "Automatisk återställning"); expected alarm state 4 until restored.
+2. Release the fork (Marketplace) once item 1 is checked.
+3. Upstream PR #68: merge upstream main again (moved on with #72-#74),
+   re-run the checks and the review, check new upstream replies, then push
+   and reply with Jerry's OK.
+4. Wireless write-up for upstream: draft in local/upstream-drafts; post
+   with Jerry's OK.
+5. Clean-up after the release: the old version's backup on Home Assistant
+   (`/tmp/spc_flexc_backup_v2.0.2`). Test user 95 stays (it existed before).
+
+Open question, nothing to build now: how the panel resends events after a
+Home Assistant restart or a new FlexC session (not observed; the two
+time-check replacements in "Tried and rejected" depended on it).
+
+Done 2026-12-23 (live): own-change marker by reads (web change right after
+a change from Home Assistant was read in); PIN change and refusals, rename,
+unknown card assigned and removed, on test user 95.
+
+Left as it is (decided 2026-12-07):
 - `READ_AREAS_CFG` (area settings): unsolved. Answers `12` to every form
   tried (84 single attribute names, hex masks, pairs with `ID`/`AREA_ID`,
   child elements, which the panel ignores); see *FLEXC_PROTOCOL.md*.
@@ -153,3 +176,38 @@ ARC, camera, verification zones; firmware other than 3.14.1.
 Deliberately not built (can cut FlexC off or disrupt the panel): firmware and
 file transfer, panel reset, FlexC administration, X-BUS reconfiguration,
 engineer and manufacturer access grants.
+
+## Tried and rejected
+
+Attempts that were built and reverted, and why (for reports and upstream
+write-ups).
+
+- **Section tamper cleared from `RESTORE_ALLOWED` 1 → 0** (2026-12-23):
+  on this panel the field disappears after a restore instead of reading
+  0, and is never shown for a tamper in a disarmed area (observed on
+  section 31). Replaced by: cleared on a fresh read with alarm state 0.
+- **Set/unset event mode decided by an area read only** (2026-12-23): the
+  event no longer set the mode, so until the read answered an intrusion
+  right after setting was dropped (mode still 0), a late alarm after
+  unsetting latched again, and an unset followed by a quick set kept the
+  old alarm.
+- **Set/unset events without the time check, corrected by a read**
+  (2026-12-23): an old or resent unset (no `EV_SEQ`, or after a Home
+  Assistant restart when the client's resend memory is empty) cleared a
+  running alarm, and the read restores the mode but not the alarm; the
+  arm/disarm history was overwritten by old events too.
+- **Set/unset events told old by `EV_SEQ`** (2026-12-23): the number only
+  grows and begins again at 1 at a panel restart (7000 first), checked in
+  the FlexC event log. Rejected after review: a resent old 7000 (after a
+  Home Assistant restart) wipes the stored numbers so resent old unsets
+  clear a running alarm; a missed 7000 leaves every later event looking
+  old; events without `EV_SEQ`, and the first start after the update (no
+  stored number), have no guard at all. The time check stays.
+- **Hold after an interrupted change released by the panel's restart**
+  (7000, `EV_SEQ` dropping, or a save time moving) instead of after
+  120 s (2026-12-23). Rejected after review: a restart during the write
+  itself, or a missed 7000, leaves the hold stuck until Home Assistant
+  restarts; a resent old event or our own earlier save releases it by
+  mistake; an undo at the panel in engineer mode releases nothing. The
+  system log was no help (keeps only the last 100 lines, about three
+  hours). The 120 s hold stays.

@@ -60,6 +60,10 @@ class SpcCalendarEntity(CoordinatorEntity[SpcFlexCCoordinator], CalendarEntity):
     """One SPC calendar."""
 
     _attr_has_entity_name = True
+    # The schedule as the panel keeps it: in the entity, not the recorder.
+    _unrecorded_attributes = frozenset(
+        {"week_type_now", "week_types", "weeks", "exceptions", "last_read", "stale"}
+    )
 
     def __init__(self, coordinator: SpcFlexCCoordinator, calendar_id: int) -> None:
         super().__init__(coordinator)
@@ -100,6 +104,7 @@ class SpcCalendarEntity(CoordinatorEntity[SpcFlexCCoordinator], CalendarEntity):
         if calendar is None:
             return {}
         return {
+            **self.coordinator.configuration_freshness("calendars"),
             "calendar_id": self.calendar_id,
             "calendar_name": calendar.name,
             "week_type_now": calendar.week_type_for(dt_util.now().date()),

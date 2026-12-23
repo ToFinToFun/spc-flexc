@@ -575,6 +575,9 @@
     "invalid_pin": {
       "message": "Invalid PIN code. Choose another PIN."
     },
+    "pin_length_unknown": {
+      "message": "The panel's PIN length could not be read just now, so the PIN was not sent. Try again in a minute."
+    },
     "pin_length": {
       "message": "The panel uses {length}-digit PIN codes. Give a PIN of {length} digits."
     },
@@ -595,6 +598,24 @@
     },
     "current_pin_needed": {
       "message": "Give the current PIN of user {user_id}, or allow PIN changes without the current PIN for this user first."
+    },
+    "unknown_zone": {
+      "message": "The panel has no zone {zone_id}."
+    },
+    "unknown_calendar_exception": {
+      "message": "The panel has no calendar exception {exception_id}."
+    },
+    "no_free_calendar_exception": {
+      "message": "The panel has no free calendar exception number (1-255)."
+    },
+    "unsaved_change_pending": {
+      "message": "An interrupted change is still held unsaved on the panel, which goes back to its last saved configuration within about a minute. Try again after that."
+    },
+    "unknown_cards_changed": {
+      "message": "The unknown cards have changed since they were last shown. Check the list again and pick the card again."
+    },
+    "unknown_card_time_ambiguous": {
+      "message": "Two unknown cards were presented in the same second and cannot be told apart. Present the card again and pick it then."
     }
   },
   "options": {
@@ -810,6 +831,14 @@
         "custodian": {
           "name": "Custodian",
           "description": "First person in and last out of the area."
+        },
+        "add_profiles": {
+          "name": "Add profiles",
+          "description": "Profile numbers to add to the ones the user has on the panel now, e.g. [3]."
+        },
+        "remove_profiles": {
+          "name": "Remove profiles",
+          "description": "Profile numbers to remove from the ones the user has on the panel now, e.g. [2]."
         }
       }
     },
@@ -920,6 +949,14 @@
         "doors": {
           "name": "Doors",
           "description": "Door settings by door number (see the example); null removes the door from the profile. The meaning of the values is not mapped yet."
+        },
+        "add_areas": {
+          "name": "Add areas",
+          "description": "Area numbers to add to the ones the profile has on the panel now, e.g. [3]."
+        },
+        "remove_areas": {
+          "name": "Remove areas",
+          "description": "Area numbers to remove from the ones the profile has on the panel now, e.g. [2]."
         }
       }
     },
@@ -1192,6 +1229,10 @@
         "card_index": {
           "name": "Unknown card",
           "description": "Number in the Unknown cards list (1 = newest)."
+        },
+        "last_presented_seconds": {
+          "name": "Card time",
+          "description": "The card's time to the second as the Unknown cards sensor shows it (last_presented_seconds, for example 23/12/2026 16:46:19). That card is given; if the panel no longer lists it, nothing is changed and the new list is shown."
         }
       }
     },
@@ -1296,6 +1337,34 @@
           "description": "Zone attributes to switch off."
         }
       }
+    },
+    "get_wireless": {
+      "name": "Read wireless detectors",
+      "description": "Returns every wireless detector the panel has heard, the zone it is linked to, when it was last heard, signal, battery and its problems, and the wireless zones without a detector.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Panel",
+          "description": "SPC FlexC panel. Needed only when there are several."
+        }
+      }
+    },
+    "set_wireless_zone": {
+      "name": "Link a wireless detector to a zone",
+      "description": "Links a detector's radio ID to the zone it is on, so it is shown with the zone's name. FlexC does not say which zone a detector is on. Leave the zone empty to unlink it. The integration reloads.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Panel",
+          "description": "SPC FlexC panel. Needed only when there are several."
+        },
+        "radio_id": {
+          "name": "Radio ID",
+          "description": "The detector's radio ID, as in the wireless log."
+        },
+        "zone_id": {
+          "name": "Zone",
+          "description": "Zone number. Empty: not linked to any zone."
+        }
+      }
     }
   },
   "selector": {
@@ -1315,6 +1384,32 @@
   "device": {
     "wireless_receiver": {
       "name": "Wireless receiver"
+    }
+  },
+  "issues": {
+    "wireless_missing": {
+      "title": "Wireless detector not heard",
+      "description": "The panel does not hear these wireless detectors ({count}): {names}. Check the battery, or enrol the detector again."
+    },
+    "wireless_silent": {
+      "title": "Wireless detector silent",
+      "description": "These wireless detectors ({count}) have stopped reporting: {names}. Check the battery."
+    },
+    "wireless_tamper": {
+      "title": "Wireless detector tamper",
+      "description": "These wireless detectors ({count}) report tamper: {names}. The cover is probably not closed."
+    },
+    "wireless_battery": {
+      "title": "Wireless detector battery",
+      "description": "These wireless detectors ({count}) report a battery fault: {names}."
+    },
+    "wireless_weak": {
+      "title": "Wireless detector signal weak",
+      "description": "These wireless detectors ({count}) are barely heard: {names}. Something may be in the way, or the battery is low."
+    },
+    "wireless_unlinked": {
+      "title": "Wireless detector not linked to a zone",
+      "description": "FlexC does not say which zone a detector is on. Choose the zone for these radio IDs ({count}) in the Wireless tab of the SPC panel: {names}."
     }
   }
 }

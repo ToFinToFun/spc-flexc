@@ -32,6 +32,23 @@ function spcSetLanguage(choice) {
   window.dispatchEvent(new CustomEvent("spc-flexc-language-changed"));
 }
 
+// Actions with PINs, card numbers or the engineer password: sent without a
+// service call, which Home Assistant would record with its data.
+const SPC_PRIVATE_SERVICES = new Set(["set_pin", "enable_pin_management", "add_user", "edit_user", "engineer_login"]);
+
+function spcCall(hass, service, data) {
+  if (SPC_PRIVATE_SERVICES.has(service)) {
+    return hass.callWS({ type: "spc_flexc/private_action", service, service_data: data });
+  }
+  return hass.callService("spc_flexc", service, data);
+}
+
+function spcSameSet(a, b) {
+  const x = [...new Set(a)].sort((m, n) => m - n);
+  const y = [...new Set(b)].sort((m, n) => m - n);
+  return x.join() === y.join();
+}
+
 function spcEl(tag, props = {}, children = []) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -203,7 +220,7 @@ class SpcFlexCBaseCard extends HTMLElement {
         });
         return result?.response ?? {};
       }
-      await this._hass.callService("spc_flexc", service, data);
+      await spcCall(this._hass, service, data);
       this._message = this._t("done");
       return true;
     } catch (err) {

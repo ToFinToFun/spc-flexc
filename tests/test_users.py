@@ -91,8 +91,26 @@ def _coordinator() -> MagicMock:
     coordinator.state = SpcState()
     coordinator._async_read_users_locked = AsyncMock()
     coordinator._async_save_config_locked = AsyncMock()
+    coordinator._async_write_locked = partial(
+        SpcFlexCCoordinator._async_write_locked, coordinator
+    )
     coordinator._pin_keys = {}
     coordinator._store_pin_keys = MagicMock()
+    coordinator._async_read_intruder_config_locked = AsyncMock()
+    # By default the panel does not allow reading its PIN length, so a PIN is
+    # sent as given (tests that need the length set intruder_config).
+    coordinator._optional_unsupported = {
+        "intruder_config": coordinator.client.session_generation
+    }
+    coordinator.optional_read_failing = MagicMock(return_value=False)
+    coordinator._optional_read_for = {}
+    coordinator._optional_refresh_due = set()
+    coordinator._check_pin_length = partial(
+        SpcFlexCCoordinator._check_pin_length, coordinator
+    )
+    coordinator._async_check_pin_length = partial(
+        SpcFlexCCoordinator._async_check_pin_length, coordinator
+    )
     # The panel's PIN check (a login as the user); "right" unless a test says.
     coordinator._async_panel_check_pin_locked = AsyncMock(return_value="right")
     coordinator._async_require_pin_locked = partial(
@@ -467,7 +485,6 @@ VERIFY_17 = (
 @pytest.mark.parametrize(
     ("reply", "start", "end", "expected"),
     [
-        (VERIFY_65, "0", "0", "right"),  # profile without FlexC right
         (VERIFY_OK, "0", "0", "right"),  # profile with FlexC right
         (VERIFY_54, "0", "0", "wrong"),
         (VERIFY_17, "0", "0", "unknown"),
@@ -524,3 +541,236 @@ async def test_result_60_on_edit_user_is_duplicate_card_and_not_saved() -> None:
     assert err.value.translation_key == "duplicate_card"
     assert "12345" not in str(err.value)
     coordinator._async_save_config_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pin_length_is_read_first_when_not_known_yet() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+
+    async def read_settings(force: bool = False, probe: bool = False) -> bool:
+        coordinator.state.intruder_config = {"pin": "4"}
+        return True
+
+    coordinator._async_read_intruder_config_locked = AsyncMock(
+        side_effect=read_settings
+    )
+    with pytest.raises(RefusedValueError):
+        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "135791")
+    coordinator._async_read_intruder_config_locked.assert_awaited_once()
+    coordinator.client.async_send_flexml.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pin_length_not_readable_now_sends_no_pin() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    # The read failed (or the part is too slow), but the panel allows it.
+    coordinator._optional_unsupported = {}
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "1357")
+    assert err.value.translation_key == "pin_length_unknown"
+    coordinator._async_read_intruder_config_locked.assert_awaited_once_with(probe=True)
+    coordinator.client.async_send_flexml.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pin_length_failing_again_and_again_sends_the_pin_as_before() -> None:
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    coordinator._optional_unsupported = {}
+    # The settings read failed twice in a row: never block PIN changes for
+    # good; the PIN is sent as given, as before this check existed.
+    coordinator.optional_read_failing = MagicMock(return_value=True)
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    coordinator.client.async_send_flexml.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pin_length_read_that_holds_no_length_sends_the_pin() -> None:
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    coordinator._optional_unsupported = {}
+    # The read worked, but the panel's settings hold no PIN length.
+    coordinator._optional_read_for = {"intruder_config": "1"}
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    coordinator.client.async_send_flexml.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_edit_user_keeps_the_other_date_as_the_panel_has_it_now() -> None:
+    from datetime import date
+
+    from custom_components.spc_flexc.flexc.users import spc_day
+
+    coordinator = _coordinator()
+    record = parse_user_records(REPLY)[0] | {
+        "START_DATE": spc_day(date(2026, 12, 1)),
+        "END_DATE": spc_day(date(2027, 1, 31)),
+    }
+    coordinator._async_read_user_record_locked = AsyncMock(return_value=record)
+    coordinator.client.async_send_flexml = AsyncMock(return_value=EDIT_OK)
+    # The copy in HA still has the old end date; it is not used.
+    await SpcFlexCCoordinator.async_edit_user(
+        coordinator, 7, valid_from=date(2026, 12, 2)
+    )
+    sent = coordinator.client.async_send_flexml.call_args.args[0]
+    assert f'START_DATE="{spc_day(date(2026, 12, 2))}"' in sent
+    assert f'END_DATE="{spc_day(date(2027, 1, 31))}"' in sent
+
+
+@pytest.mark.asyncio
+async def test_edit_user_service_does_not_fill_dates_from_the_copy() -> None:
+    from datetime import date
+
+    from custom_components.spc_flexc.services import (
+        SERVICE_EDIT_USER,
+        _async_user_command,
+    )
+
+    coordinator = MagicMock()
+    coordinator.async_edit_user = AsyncMock()
+    entry = MagicMock(entry_id="abc", runtime_data=coordinator)
+    from homeassistant.config_entries import ConfigEntryState
+
+    entry.state = ConfigEntryState.LOADED
+    hass = MagicMock()
+    hass.config_entries.async_entries.return_value = [entry]
+    call = MagicMock(
+        service=SERVICE_EDIT_USER,
+        data={"user_id": 7, "valid_from": date(2026, 12, 2)},
+    )
+    await _async_user_command(hass, call)
+    kwargs = coordinator.async_edit_user.await_args.kwargs
+    assert kwargs["valid_from"] == date(2026, 12, 2)
+    assert kwargs["valid_until"] is None
+
+
+@pytest.mark.asyncio
+async def test_saved_pin_that_cannot_be_checked_is_not_a_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCConnectionError
+
+    coordinator = _pin_coordinator()
+    coordinator._pin_keys[7] = {"key": KEY}
+    record = parse_user_records(REPLY)[0] | {"PIN": "5A5A1779"}
+    coordinator._async_read_user_record_locked = AsyncMock(
+        side_effect=[dict(record), FlexCConnectionError("lost")]
+    )
+    await SpcFlexCCoordinator.async_set_pin(coordinator, 7, "0004")
+    coordinator._async_save_config_locked.assert_awaited_once()
+    coordinator._async_read_users_locked.assert_awaited_once_with(force=True)
+    assert "could not be checked" in caplog.text
+    assert "0004" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_added_user_that_cannot_be_checked_is_not_a_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    coordinator = _coordinator()
+    coordinator._pin_keys[65] = {"key": "12345678"}
+    coordinator._async_send_panel_command = AsyncMock()
+    coordinator._async_read_user_record_locked = AsyncMock(
+        side_effect=FlexCCommandTimeout("timeout")
+    )
+    await SpcFlexCCoordinator.async_add_user(coordinator, 65, "Guest", [6], "0065")
+    coordinator._async_read_users_locked.assert_awaited_once_with(force=True)
+    assert "could not be checked" in caplog.text
+    assert "0065" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_add_and_remove_profiles_change_the_list_on_the_panel_now() -> None:
+    coordinator = _coordinator()
+    # On the panel now: profiles 1 and 2 (the copy in HA may say otherwise).
+    coordinator._async_read_user_record_locked = AsyncMock(
+        return_value=parse_user_records(REPLY)[0]
+    )
+    coordinator.client.async_send_flexml = AsyncMock(return_value=EDIT_OK)
+    await SpcFlexCCoordinator.async_edit_user(
+        coordinator, 7, add_profiles=[4], remove_profiles=[1]
+    )
+    sent = coordinator.client.async_send_flexml.call_args.args[0]
+    assert 'USER_PROFILE_1="2"' in sent and 'USER_PROFILE_2="4"' in sent
+    assert 'USER_PROFILE_3="0"' in sent
+
+
+VERIFY_AS_INTEGRATION = (
+    '<FLEXML_REPLY VER="1.0"><REPLY_VERIFY_USER_ON_PANEL RESULT="0" '
+    'CMD_RESULT="OK"><VERIFY_USER USER_ID="9995" ENGINEER="0"/>'
+    "</REPLY_VERIFY_USER_ON_PANEL></FLEXML_REPLY>"
+)
+
+
+def _checking_coordinator(replies: list[str]):
+    from types import MethodType
+
+    coordinator = _coordinator()
+    coordinator.client.session_generation = 1
+    coordinator.client.command_username = "FlexC"
+    coordinator.client.command_password = "x"
+    coordinator._verify_permitted = None
+    coordinator.client.async_send_flexml = AsyncMock(side_effect=replies)
+    coordinator._async_verify_permitted_locked = MethodType(
+        SpcFlexCCoordinator._async_verify_permitted_locked, coordinator
+    )
+    return coordinator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("permitted", "expected"),
+    [
+        (VERIFY_AS_INTEGRATION, "right"),
+        # The command itself not permitted: 65 says nothing about the PIN.
+        (VERIFY_65, "unknown"),
+        (VERIFY_17, "unknown"),
+    ],
+)
+async def test_65_is_the_right_pin_only_when_the_check_is_permitted(
+    permitted: str, expected: str
+) -> None:
+    coordinator = _checking_coordinator([VERIFY_65, permitted])
+    record = parse_user_records(REPLY)[0] | {"START_DATE": "0", "END_DATE": "0"}
+    result = await SpcFlexCCoordinator._async_panel_check_pin_locked(
+        coordinator, record, "1357"
+    )
+    assert result == expected
+    second = coordinator.client.async_send_flexml.call_args_list[1].args[0]
+    assert 'PANEL_USERNAME="FlexC"' in second
+
+
+@pytest.mark.asyncio
+async def test_permission_asked_once_per_session() -> None:
+    coordinator = _checking_coordinator(
+        [VERIFY_65, VERIFY_AS_INTEGRATION, VERIFY_65, VERIFY_65, VERIFY_AS_INTEGRATION]
+    )
+    record = parse_user_records(REPLY)[0] | {"START_DATE": "0", "END_DATE": "0"}
+    check = SpcFlexCCoordinator._async_panel_check_pin_locked
+    assert await check(coordinator, record, "1357") == "right"
+    assert await check(coordinator, record, "1357") == "right"
+    assert coordinator.client.async_send_flexml.await_count == 3
+    coordinator.client.session_generation = 2
+    assert await check(coordinator, record, "1357") == "right"
+    assert coordinator.client.async_send_flexml.await_count == 5
+
+
+@pytest.mark.asyncio
+async def test_unanswered_permission_check_is_asked_again() -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    coordinator = _checking_coordinator(
+        [VERIFY_65, FlexCCommandTimeout("t"), VERIFY_65, VERIFY_AS_INTEGRATION]
+    )
+    record = parse_user_records(REPLY)[0] | {"START_DATE": "0", "END_DATE": "0"}
+    check = SpcFlexCCoordinator._async_panel_check_pin_locked
+    assert await check(coordinator, record, "1357") == "unknown"
+    assert await check(coordinator, record, "1357") == "right"

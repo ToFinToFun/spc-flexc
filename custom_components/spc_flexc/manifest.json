@@ -10,7 +10,8 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "http"
+    "http",
+    "websocket_api"
   ],
   "documentation": "https://github.com/ToFinToFun/spc-flexc",
   "iot_class": "local_polling",
@@ -18,5 +19,5 @@
   "requirements": [
     "pycryptodome>=3.20.0"
   ],
-  "version": "2.0.2"
+  "version": "2.0.3"
 }

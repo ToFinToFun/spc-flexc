@@ -501,3 +501,100 @@ def test_blocking_faults_use_system_alerts_when_present() -> None:
         "panel battery fault",
         "panel tamper",
     ]
+
+
+def test_alarm_commands_send_non_ascii_logins_as_character_references() -> None:
+    from custom_components.spc_flexc.alarm_control_panel import _flexml_envelope
+
+    envelope = _flexml_envelope("Användare", "lösen", "<CMD_X />")
+    envelope.encode("ascii")  # the transport carries ASCII only
+    assert "&#246;" in envelope
+
+
+def _lost_reply_entity(mode_after: int | None, refreshed: bool = True):
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    area = AreaState(area_id=1, name="Logis", mode=MODE_UNSET)
+    coordinator = _coordinator(area)
+
+    async def refresh() -> None:
+        coordinator.last_update_success = refreshed
+        if mode_after is not None:
+            area.mode = mode_after
+
+    coordinator.async_refresh = AsyncMock(side_effect=refresh)
+    entity = SpcAreaAlarmControlPanel(coordinator, 1)
+    send = AsyncMock(side_effect=FlexCCommandTimeout("lost"))
+    return entity, coordinator, send
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode_after", "refreshed", "error"),
+    [
+        (MODE_SET, True, None),  # the panel did it: no error
+        (MODE_UNSET, True, "not in the requested mode"),
+        (None, False, "not known"),
+    ],
+)
+async def test_lost_arm_reply_reports_what_the_panel_did(
+    mode_after, refreshed, error
+) -> None:
+    entity, coordinator, send = _lost_reply_entity(mode_after, refreshed)
+    with (
+        patch(
+            "custom_components.spc_flexc.alarm_control_panel._async_precheck_area_mode",
+            new=AsyncMock(),
+        ),
+        patch(
+            "custom_components.spc_flexc.alarm_control_panel._async_send_area_mode_once",
+            new=send,
+        ),
+    ):
+        if error is None:
+            await entity.async_alarm_arm_away()
+        else:
+            with pytest.raises(HomeAssistantError, match=error):
+                await entity.async_alarm_arm_away()
+    send.assert_awaited_once()  # never sent again
+    coordinator.async_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_never_sent_arm_is_a_plain_failure() -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCNotSent
+
+    entity, coordinator, _ = _lost_reply_entity(MODE_SET)
+    with (
+        patch(
+            "custom_components.spc_flexc.alarm_control_panel._async_precheck_area_mode",
+            new=AsyncMock(),
+        ),
+        patch(
+            "custom_components.spc_flexc.alarm_control_panel._async_send_area_mode_once",
+            new=AsyncMock(side_effect=FlexCNotSent("no context")),
+        ),
+        pytest.raises(HomeAssistantError, match="SPC communication failed"),
+    ):
+        await entity.async_alarm_arm_away()
+    coordinator.async_refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_before_the_send_is_not_a_lost_reply() -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCConnectionError
+
+    entity, coordinator, send = _lost_reply_entity(MODE_SET)
+    coordinator.client.async_ensure_connected = AsyncMock(
+        side_effect=FlexCConnectionError("did not connect within 30s")
+    )
+    with (
+        patch(
+            "custom_components.spc_flexc.alarm_control_panel._async_send_area_mode_once",
+            new=send,
+        ),
+        pytest.raises(HomeAssistantError, match="SPC communication failed"),
+    ):
+        await entity.async_alarm_arm_away()
+    send.assert_not_awaited()
+    coordinator.async_refresh.assert_not_awaited()

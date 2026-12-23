@@ -105,14 +105,23 @@ class SpcFlexCProfilesCard extends SpcFlexCBaseCard {
     }
     const name = spcEl("input", { type: "text", maxLength: 16, value: profile?.name || "" });
     const areas = spcEl("div", { className: "checks" });
-    for (const area of this._areas()) {
+    // The profile's own areas and calendar are always shown, also when
+    // their entities are disabled: one not shown would be saved as removed.
+    const knownAreas = this._areas();
+    const areaIds = new Set(knownAreas.map((a) => a.area_id));
+    const allAreas = [...knownAreas, ...(profile?.areas || []).filter((id) => !areaIds.has(id)).map((id) => ({ area_id: id, area_name: "" }))];
+    for (const area of allAreas) {
       const input = spcEl("input", { type: "checkbox", value: String(area.area_id) });
       input.checked = (profile?.areas || []).includes(area.area_id);
       areas.append(spcEl("label", {}, [input, `${area.area_id}: ${area.area_name || ""}`]));
     }
     const calendar = spcEl("select");
     calendar.append(spcEl("option", { value: "0" }, [this._t("noCalendar")]));
-    for (const c of this._calendars()) {
+    const knownCalendars = this._calendars();
+    const allCalendars = profile?.calendar && !knownCalendars.some((c) => c.calendar_id === profile.calendar)
+      ? [...knownCalendars, { calendar_id: profile.calendar, calendar_name: "" }]
+      : knownCalendars;
+    for (const c of allCalendars) {
       const option = spcEl("option", { value: String(c.calendar_id) }, [`${c.calendar_id}: ${c.calendar_name || ""}`]);
       option.selected = c.calendar_id === profile?.calendar;
       calendar.append(option);
@@ -142,7 +151,13 @@ class SpcFlexCProfilesCard extends SpcFlexCBaseCard {
       }
       const data = { profile_id: profile.profile_id };
       if (name.value.trim() && name.value.trim() !== profile.name) data.name = name.value.trim();
-      if (chosen.join() !== (profile.areas || []).join()) data.areas = chosen;
+      // Only what was ticked or unticked here: the profile's other areas
+      // stay as the panel has them when the change is made.
+      const had = profile.areas || [];
+      const added = chosen.filter((a) => !had.includes(a));
+      const removed = had.filter((a) => !chosen.includes(a));
+      if (added.length) data.add_areas = added;
+      if (removed.length) data.remove_areas = removed;
       if (Number(calendar.value) !== profile.calendar) data.calendar = Number(calendar.value);
       if (Object.keys(data).length > 1 && (await this._call("edit_user_profile", data))) this._close();
     } }, [this._t("save")]);

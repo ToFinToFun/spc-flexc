@@ -1024,7 +1024,7 @@ async def test_stale_command_timeout_does_not_close_new_connection() -> None:
     old_writer = MagicMock()
     client._writer = old_writer
 
-    async def send_and_replace(_wire: bytes) -> None:
+    async def send_and_replace(_wire: bytes, **_: object) -> None:
         client._session_generation = 2
         client._writer = MagicMock()
         client._command_context = _message()
@@ -1297,3 +1297,70 @@ async def test_command_function_is_built_after_the_wait_for_context() -> None:
     build.assert_called_once()
     client._pending_reply.set_result("<REPLY/>")
     assert await task == "<REPLY/>"
+
+
+@pytest.mark.asyncio
+async def test_commands_written_counts_only_frames_handed_to_the_socket() -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCNotSent
+
+    client = FlexCClient.__new__(FlexCClient)
+    client.commands_written = 0
+    client._writer = None
+    with pytest.raises(FlexCNotSent):
+        await client._send_wire(b"x", command=True)
+    assert client.commands_written == 0
+    writer = MagicMock()
+    writer.is_closing.return_value = False
+    writer.drain = AsyncMock()
+    client._writer = writer
+    await client._send_wire(b"x")
+    assert client.commands_written == 0
+    await client._send_wire(b"x", command=True)
+    assert client.commands_written == 1
+
+
+@pytest.mark.asyncio
+async def test_socket_error_while_sending_is_a_flexc_connection_error() -> None:
+    from custom_components.spc_flexc.flexc.connection import (
+        FlexCConnectionError,
+        FlexCNotSent,
+    )
+
+    client = FlexCClient.__new__(FlexCClient)
+    client.commands_written = 0
+    writer = MagicMock()
+    writer.is_closing.return_value = False
+    writer.drain = AsyncMock(side_effect=ConnectionResetError("reset"))
+    client._writer = writer
+    with pytest.raises(FlexCConnectionError) as err:
+        await client._send_wire(b"x", command=True)
+    assert not isinstance(err.value, FlexCNotSent)
+
+
+def test_resent_events_are_recognised_only_with_a_sequence_number() -> None:
+    client = FlexCClient.__new__(FlexCClient)
+    event = {"EV_ID": "3000", "EV_SEQ": "17", "TIMESTAMP": "101500221220 26"}
+    assert client._is_repeated_event(event) is False
+    assert client._is_repeated_event(dict(event)) is True
+    assert client._is_repeated_event(event | {"EV_SEQ": "18"}) is False
+    # Without a sequence number two equal events are both real.
+    plain = {"EV_ID": "2100", "ZONE_ID": "5"}
+    assert client._is_repeated_event(plain) is False
+    assert client._is_repeated_event(plain) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "peer", "accepted"),
+    [
+        ("192.0.2.10", "192.0.2.10", True),
+        (" 192.0.2.10 ", "192.0.2.10", True),
+        ("192.0.2.10", "::ffff:192.0.2.10", True),
+        ("192.0.2.10", "192.0.2.11", False),
+        ("localhost", "127.0.0.1", True),
+    ],
+)
+async def test_panel_address_compared_as_an_address(setting, peer, accepted) -> None:
+    client = FlexCClient.__new__(FlexCClient)
+    client.host = setting
+    assert await client._async_is_panel_address(peer) is accepted

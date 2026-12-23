@@ -460,3 +460,145 @@ def test_clock_time_is_taken_when_the_command_goes_out() -> None:
         command = build()
     assert 'TIME="12000711122026"' in command
     assert sent == [later]
+
+
+@pytest.mark.asyncio
+async def test_engineer_login_is_kept_while_the_mode_is_unknown() -> None:
+    coordinator = _engineer_coordinator("")
+    coordinator._engineer = {
+        "username": "eng",
+        "password": "pw",
+        "remember": False,
+        "user_id": 9999,
+        "last_used": time.monotonic() - 4000,
+    }
+    # Unknown after ENTER was sent (a lost reply): needed to leave it.
+    coordinator.state.panel.engineer_mode = None
+    coordinator.hass.data["spc_flexc_engineer_enter_sent"] = {
+        coordinator.entry.entry_id
+    }
+    assert SpcFlexCCoordinator.engineer_credentials(coordinator) == ("eng", "pw")
+    # Seen off once: unknown again (no ENG_MODE in the summary) is off.
+    coordinator.state.panel.engineer_mode = False
+    assert SpcFlexCCoordinator.engineer_credentials(coordinator) is None
+
+
+@pytest.mark.asyncio
+async def test_lost_reply_to_enter_keeps_the_login_and_refreshes() -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    coordinator = _engineer_coordinator("")
+    coordinator.client.async_send_flexml = AsyncMock(
+        side_effect=FlexCCommandTimeout("timeout")
+    )
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator._engineer = {
+        "username": "eng",
+        "password": "pw",
+        "remember": False,
+        "user_id": 9999,
+        "last_used": time.monotonic() - 1700,
+    }
+    coordinator.state.panel.engineer_mode = False
+    with pytest.raises(FlexCCommandTimeout):
+        await SpcFlexCCoordinator.async_set_engineer_mode(coordinator, True)
+    assert coordinator.state.panel.engineer_mode is None
+    coordinator.async_request_refresh.assert_awaited_once()
+    coordinator._engineer["last_used"] -= 200
+    assert SpcFlexCCoordinator.engineer_credentials(coordinator) == ("eng", "pw")
+
+
+def test_engineer_login_ends_when_the_panel_never_reports_the_mode() -> None:
+    coordinator = _engineer_coordinator("")
+    coordinator._engineer = {
+        "username": "eng",
+        "password": "pw",
+        "remember": False,
+        "user_id": 9999,
+        "last_used": time.monotonic() - 4000,
+    }
+    coordinator.state.panel.engineer_mode = None  # no ENG_MODE, no ENTER sent
+    assert SpcFlexCCoordinator.engineer_credentials(coordinator) is None
+
+
+@pytest.mark.asyncio
+async def test_refused_enter_does_not_hold_the_login() -> None:
+    coordinator = _engineer_coordinator(
+        '<FLEXML_REPLY VER="1.0"><REPLY_ENTER_FULL_ENGINEER_MODE RESULT="65" '
+        'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+    )
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator._engineer = {
+        "username": "eng",
+        "password": "pw",
+        "remember": False,
+        "user_id": 9999,
+        "last_used": time.monotonic(),
+    }
+    with pytest.raises(FlexMLError):
+        await SpcFlexCCoordinator.async_set_engineer_mode(coordinator, True)
+    assert coordinator.state.panel.engineer_mode is None
+    # The panel answered no: logging out is allowed again.
+    await SpcFlexCCoordinator.async_engineer_logout(coordinator)
+    assert coordinator._engineer is None
+
+
+def test_lost_enter_is_remembered_across_a_reload() -> None:
+    from custom_components.spc_flexc.coordinator import _engineer_mode_possible
+
+    first = _engineer_coordinator("")
+    first.hass.data["spc_flexc_engineer_enter_sent"] = {first.entry.entry_id}
+    first.state.panel.engineer_mode = None
+    # A new coordinator after a reload shares hass.data.
+    second = _engineer_coordinator("")
+    second.hass = first.hass
+    second.entry = first.entry
+    second.state.panel.engineer_mode = None
+    assert _engineer_mode_possible(second) is True
+
+
+@pytest.mark.asyncio
+async def test_refused_exit_or_retried_enter_keeps_the_lost_enter_flag() -> None:
+    from custom_components.spc_flexc.coordinator import _engineer_mode_possible
+
+    for command, enter in (
+        ("EXIT_FULL_ENGINEER_MODE", False),
+        ("ENTER_FULL_ENGINEER_MODE", True),
+    ):
+        coordinator = _engineer_coordinator(
+            f'<FLEXML_REPLY VER="1.0"><REPLY_{command} RESULT="65" '
+            'CMD_RESULT="ERROR"/></FLEXML_REPLY>'
+        )
+        coordinator.async_request_refresh = AsyncMock()
+        coordinator._engineer = {
+            "username": "eng",
+            "password": "pw",
+            "remember": False,
+            "user_id": 9999,
+            "last_used": time.monotonic(),
+        }
+        coordinator.hass.data["spc_flexc_engineer_enter_sent"] = {
+            coordinator.entry.entry_id
+        }
+        coordinator.state.panel.engineer_mode = None
+        with pytest.raises(FlexMLError):
+            await SpcFlexCCoordinator.async_set_engineer_mode(coordinator, enter)
+        assert _engineer_mode_possible(coordinator) is True
+
+
+@pytest.mark.asyncio
+async def test_garbled_reply_to_enter_keeps_the_flag() -> None:
+    from custom_components.spc_flexc.coordinator import _engineer_mode_possible
+
+    coordinator = _engineer_coordinator('<FLEXML_REPLY VER="1.0"><REPLY_OTHER/>')
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator._engineer = {
+        "username": "eng",
+        "password": "pw",
+        "remember": False,
+        "user_id": 9999,
+        "last_used": time.monotonic(),
+    }
+    with pytest.raises(FlexMLError):
+        await SpcFlexCCoordinator.async_set_engineer_mode(coordinator, True)
+    assert _engineer_mode_possible(coordinator) is True

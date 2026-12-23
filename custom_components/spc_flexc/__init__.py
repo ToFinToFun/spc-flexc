@@ -12,6 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_SIDEBAR_PANEL, DOMAIN, PLATFORMS
@@ -178,6 +179,7 @@ async def async_setup_entry(
 
     # Do not await this. Platforms are already loaded and their coordinator
     # listeners can create dynamic entities as discovery completes.
+    coordinator.async_start_live_check()
     coordinator.async_start_background_discovery()
 
     return True
@@ -220,6 +222,28 @@ async def async_unload_entry(
             await async_set_panel(hass, False)
 
     return ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete what the integration kept for this panel on the host.
+
+    PIN keys (as secret as the PINs), the activity log, area and door
+    history, the tamper state, and an engineer login kept in memory.
+    Delayed saves were written at unload, so none writes a file back.
+    """
+    hass.data.get(f"{DOMAIN}_engineer_sessions", {}).pop(entry.entry_id, None)
+    hass.data.get(f"{DOMAIN}_engineer_enter_sent", set()).discard(entry.entry_id)
+    for name in (
+        "pin_keys",
+        "activity",
+        "area_history",
+        "door_history",
+        "panel_tamper",
+    ):
+        try:
+            await Store(hass, 1, f"{DOMAIN}.{name}.{entry.entry_id}").async_remove()
+        except OSError as err:
+            _LOGGER.warning("Could not delete stored %s: %s", name, err)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

@@ -42,7 +42,8 @@ for Home Assistant administrators only.
 | Area names and modes | ✅ | |
 | Zones: status, inhibit, isolate, restore | ✅ | |
 | System alerts: inhibit, isolate, clear; silence bells | ✅ | |
-| Wireless detectors: last heard, signal, battery | ✅ | From the wireless log |
+| Wireless detectors: last heard, signal, battery | ✅ | From the wireless log; found automatically (`SENSOR_ID="0"`) |
+| Wireless detector ↔ zone | ✅ | Linked by an administrator in the Wireless tab; FlexC has no command for it |
 | Zone configuration: name, type, area, attributes | 🔒 | |
 | Area settings (timers, options per area) | ❌ | `READ_AREAS_CFG` answers `12` to every request form tried; the format is unknown. Only the web page shows them |
 | Wireless detector type | ❌ | Only the web page shows it; not needed, the zone's type is known |

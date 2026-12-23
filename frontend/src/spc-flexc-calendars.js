@@ -203,9 +203,17 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
       this._field(this._t("times"), tabs, spcEl("div", { className: "note" }, [this._t("timesNote")]), days),
       spcEl("div", { className: "rowline" }, [
         spcEl("button", { className: "primary", disabled: this._busy, onclick: async () => {
+          // Only the days changed here: the others are kept as the panel
+          // has them when the change is made, not as shown in this form.
           const data = { calendar_id: id, week_type: week };
-          for (const day of SPC_CAL_DAYS) data[day] = spcTextToPeriods(inputs[day].value);
-          await this._call("set_calendar_week", data);
+          let changed = false;
+          for (const day of SPC_CAL_DAYS) {
+            if (inputs[day].value !== spcPeriodsToText(times[day])) {
+              data[day] = spcTextToPeriods(inputs[day].value);
+              changed = true;
+            }
+          }
+          if (changed) await this._call("set_calendar_week", data);
         } }, [this._t("saveWeek", { n: week })]),
         this._closeButton(),
       ]),
@@ -256,7 +264,12 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
     const end = spcEl("input", { type: "date", value: exception?.end || "" });
     const times = spcEl("input", { type: "text", value: spcPeriodsToText(exception?.times), placeholder: "06:00-23:00" });
     const checks = spcEl("div", { className: "checks" });
-    for (const calendar of this._calendars()) {
+    // The exception's own calendars are always shown, also when their
+    // entities are disabled: one not shown would be saved as removed.
+    const known = this._calendars();
+    const knownIds = new Set(known.map((c) => c.calendar_id));
+    const shown = [...known, ...(exception?.calendars || []).filter((cid) => !knownIds.has(cid)).map((cid) => ({ calendar_id: cid, calendar_name: "" }))];
+    for (const calendar of shown) {
       const input = spcEl("input", { type: "checkbox", value: String(calendar.calendar_id) });
       input.checked = (exception?.calendars || []).includes(calendar.calendar_id);
       checks.append(spcEl("label", {}, [input, `${calendar.calendar_id}: ${calendar.calendar_name || ""}`]));
@@ -268,13 +281,25 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
       this._field(this._t("calendarsIn"), checks),
     );
     const save = spcEl("button", { className: "primary", disabled: this._busy, onclick: async () => {
-      const data = {
-        name: name.value.trim(), start_date: start.value, end_date: end.value || start.value,
-        times: spcTextToPeriods(times.value),
-        calendars: [...checks.querySelectorAll("input:checked")].map((i) => Number(i.value)),
-      };
-      if (exception) data.exception_id = exception.exception_id;
-      if (await this._call(exception ? "edit_calendar_exception" : "add_calendar_exception", data)) this._close();
+      const chosen = [...checks.querySelectorAll("input:checked")].map((i) => Number(i.value));
+      if (!exception) {
+        const data = {
+          name: name.value.trim(), start_date: start.value, end_date: end.value || start.value,
+          times: spcTextToPeriods(times.value), calendars: chosen,
+        };
+        if (await this._call("add_calendar_exception", data)) this._close();
+        return;
+      }
+      // Only the fields changed here: the others are kept as the panel has
+      // them when the change is made, not as shown in this form.
+      const data = { exception_id: exception.exception_id };
+      if (name.value.trim() && name.value.trim() !== exception.name) data.name = name.value.trim();
+      if (start.value !== (exception.start || "")) data.start_date = start.value;
+      const endValue = end.value || start.value;
+      if (endValue !== (exception.end || "")) data.end_date = endValue;
+      if (times.value !== spcPeriodsToText(exception.times)) data.times = spcTextToPeriods(times.value);
+      if (!spcSameSet(chosen, exception.calendars || [])) data.calendars = chosen;
+      if (Object.keys(data).length === 1 || (await this._call("edit_calendar_exception", data))) this._close();
     } }, [this._t("save")]);
     form.append(spcEl("div", { className: "rowline" }, [save, this._closeButton()]));
     if (exception) {

@@ -3,21 +3,25 @@
 import asyncio
 import logging
 import time
+import traceback
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime, timedelta, tzinfo
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from functools import partial
 from typing import Any
 from xml.sax.saxutils import quoteattr
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .activity import SOURCE_LOG, SpcActivityLog, command_names, reply_result
+from .client_lock import ClientLock, yield_to_priority
 from .const import (
     AREA_DISCOVERY_MAX_ID,
     ATS_IDS,
@@ -34,8 +38,12 @@ from .const import (
     ENGINEER_IDLE_LOGOUT,
     ETHERNET_COUNTER_INTERVAL,
     ETHERNET_COUNTER_MARGIN,
+    OPTIONAL_READ_MAX_AGE,
+    OPTIONAL_READ_RETRY_AFTER,
+    WIRELESS_ALL_SENSORS,
     WIRELESS_LOG_INTERVAL,
     WIRELESS_STATUS,
+    WIRELESS_UNREADABLE_RETRY,
     XBUS_POLL_INTERVAL,
     XBUS_POLL_PHASE,
     XBUS_TAMPER_INHIBIT_MASK,
@@ -59,7 +67,12 @@ from .flexc.calendars import (
     parse_calendar_config,
     parse_calendar_exceptions,
 )
-from .flexc.connection import FlexCClient, FlexCError
+from .flexc.connection import (
+    FlexCClient,
+    FlexCConnectionError,
+    FlexCError,
+    FlexCNotSent,
+)
 from .flexc.discovery import (
     async_discover_areas,
     async_discover_doors,
@@ -107,6 +120,7 @@ from .flexc.panel_status import (
 )
 from .flexc.profiles import (
     apply_profile_changes,
+    areas_from_mask,
     build_add_user_profile_command,
     build_delete_user_profile_command,
     build_edit_user_profile_command,
@@ -116,6 +130,7 @@ from .flexc.profiles import (
 )
 from .flexc.read_retry import async_retry_read_once
 from .flexc.users import (
+    PROFILE_FIELDS,
     apply_user_changes,
     build_add_user_command,
     build_delete_user_command,
@@ -123,6 +138,7 @@ from .flexc.users import (
     build_language_config_command,
     build_unknown_cards_command,
     build_user_status_command,
+    check_card_number,
     encode_pin,
     parse_installed_languages,
     parse_unknown_cards,
@@ -132,6 +148,7 @@ from .flexc.users import (
     public_user,
     spc_date,
     unknown_card_number,
+    validity_dates,
 )
 from .flexc.users import build_user_config_command as build_users_command
 from .flexc.xbus import async_get_xbus_status
@@ -154,6 +171,7 @@ from .models import (
 )
 from .pir_diagnostics import PirSlowReadHistory, slow_read_log_level
 from .user_names import display_user_name
+from .wireless import report_facts
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -185,6 +203,279 @@ def _float_value(value: Any, suffix: str = "") -> float | None:
         return None
 
 
+# Seconds the panel may be disconnected without a break before live
+# entities show as unavailable, and how often that is checked.
+PANEL_GONE_AFTER = 60.0
+LIVE_CHECK_INTERVAL = timedelta(seconds=15)
+
+# Seconds after the panel clock was set back during which mode events may
+# carry times earlier than events already seen.
+CLOCK_STEP_MEMORY = 7200.0
+
+# Seconds an interrupted change may be held unsaved on the panel before it
+# restarts (within about a minute, see _async_save_config_locked); changes
+# wait until then.
+UNSAVED_CHANGE_WAIT = 120.0
+
+
+def _unsaved_changes(coordinator: Any) -> dict[Any, float]:
+    """Config entries with an interrupted change held unsaved on the panel,
+    and until when. In hass.data, so a reload of the integration keeps it."""
+    data = getattr(getattr(coordinator, "hass", None), "data", None)
+    if not isinstance(data, dict):
+        data = coordinator.__dict__.setdefault("_unsaved_changes_data", {})
+    held: dict[Any, float] = data.setdefault(f"{DOMAIN}_unsaved_change", {})
+    return held
+
+
+def _entry_key(coordinator: Any) -> Any:
+    return getattr(getattr(coordinator, "entry", None), "entry_id", None)
+
+
+def _hold_unsaved_change(coordinator: Any) -> None:
+    _unsaved_changes(coordinator)[_entry_key(coordinator)] = (
+        time.monotonic() + UNSAVED_CHANGE_WAIT
+    )
+
+
+def _release_unsaved_change(coordinator: Any) -> None:
+    _unsaved_changes(coordinator).pop(_entry_key(coordinator), None)
+
+
+def _refuse_while_unsaved_change(coordinator: Any) -> None:
+    """Refuse a change while an interrupted one may be held unsaved.
+
+    Time only: a new FlexC session is no sign of a restart (the client
+    reconnects after every timeout while the panel still holds the change).
+    """
+    until = _unsaved_changes(coordinator).get(_entry_key(coordinator))
+    if until is None:
+        return
+    if time.monotonic() >= until:
+        _release_unsaved_change(coordinator)
+        return
+    raise RefusedValueError("unsaved_change_pending", {})
+
+
+def _clear_exception_frames(err: BaseException) -> None:
+    """Clear the locals of every traceback in the chain of ``err`` (the
+    commands may hold an encoded PIN or the engineer password)."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [err]
+    while pending:
+        item = pending.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        traceback.clear_frames(item.__traceback__)
+        pending += [item.__cause__, item.__context__]
+
+
+def _area_event_during_read(
+    coordinator: Any, area_id: int, before: dict[int, int]
+) -> bool:
+    """Whether a live event changed the area while its status was read:
+    then the event is newer than the reply, which is skipped this time."""
+    generations = coordinator.__dict__.get("_area_event_generation", {})
+    if not isinstance(generations, dict):
+        return False
+    if generations.get(area_id, 0) == before.get(area_id, 0):
+        return False
+    _LOGGER.debug("Area %d status read skipped: an event arrived during it", area_id)
+    return True
+
+
+def panel_reachable(coordinator: Any) -> bool:
+    """Whether entities showing live panel state are available.
+
+    Not while the panel has been disconnected for more than
+    PANEL_GONE_AFTER without a break, counted from when the FlexC client
+    noticed (a silent panel is noticed after the idle timeout); the
+    entities are told within LIVE_CHECK_INTERVAL (``async_start_live_check``).
+    A reconnect after a timeout takes seconds and changes nothing.
+    """
+    client = getattr(coordinator, "client", None)
+    down_since = getattr(client, "__dict__", {}).get("disconnected_at")
+    if not isinstance(down_since, float) or getattr(client, "connected", True):
+        return True
+    return time.monotonic() - down_since <= PANEL_GONE_AFTER
+
+
+# Changes that move only TIME_USERS, never TIME_SYSCFG (checked
+# 2026-12-06).
+_USERS_ONLY_COMMANDS = frozenset(
+    {
+        "ADD_USER",
+        "EDIT_USER",
+        "DELETE_USER",
+        "ADD_USER_PROFILE",
+        "EDIT_USER_PROFILE",
+        "DELETE_USER_PROFILE",
+    }
+)
+
+
+def _moves_time_syscfg(steps: Iterable[Any]) -> bool:
+    """Whether to read TIME_SYSCFG around a write (``_async_note_own_syscfg``).
+
+    Not for user and profile changes (TIME_USERS only), nor for EDIT_ZONE:
+    it works only in engineer mode, where a change is never taken as ours,
+    and ``async_edit_zone`` reloads itself.
+    """
+    return any(
+        name not in _USERS_ONLY_COMMANDS and name != "EDIT_ZONE"
+        for step in steps
+        for name in command_names(getattr(step, "command", ""))
+    )
+
+
+async def _async_read_syscfg(
+    coordinator: Any, *, engineer_mode_ok: bool = False
+) -> datetime | None:
+    """TIME_SYSCFG from a fresh panel summary (lock held); None if unread.
+
+    None in engineer mode unless ``engineer_mode_ok`` (see
+    ``_async_note_own_syscfg``). A panel that does not report ENG_MODE
+    counts as out of it, as in ``_engineer_mode_possible`` (accepted: an
+    installer's unsaved change saved by our SAVE_CONFIG is then not
+    read in until the next change).
+    """
+    client = getattr(coordinator, "client", None)
+    read = getattr(client, "async_get_panel_summary", None)
+    if read is None:
+        return None
+    try:
+        summary = await read()
+    except Exception:  # noqa: BLE001 - a read; never fails the write
+        return None
+    if not isinstance(summary, dict):
+        return None
+    if not engineer_mode_ok and _bool_value(summary.get("ENG_MODE")) is True:
+        # In engineer mode others' unsaved changes stay pending and our
+        # save writes them too: never take the move as ours then.
+        return None
+    return _spc_datetime(summary.get("TIME_SYSCFG"), dt_util.get_default_time_zone())
+
+
+async def _async_note_own_syscfg(coordinator: Any, before: datetime | None) -> None:
+    """Take TIME_SYSCFG after our own saved write as known (lock held).
+
+    Only when the value before the write was the one already known: then
+    the move is ours and needs no reload (see
+    ``SpcFlexCCoordinator._check_configuration_change``). A change made on
+    the web page before ours (known differs from before) or after the read
+    still moves it past the known value and reloads.
+    """
+    state = getattr(coordinator, "state", None)
+    panel = getattr(state, "panel", None)
+    known = getattr(panel, "configuration_changed", None)
+    if (
+        before is None
+        or known is None
+        or before != known
+        or _engineer_mode_possible(coordinator)
+    ):
+        return
+    after = await _async_read_syscfg(coordinator)
+    if after is not None and panel is not None:
+        panel.configuration_changed = after
+
+
+# "Okänt kort": a card the panel does not know was presented (checked
+# 2026-12-23, sent with 3001 access denied).
+UNKNOWN_CARD_EVENT_ID = 3014
+
+
+def _schedule_unknown_cards_read(coordinator: Any) -> None:
+    """Read the unknown cards when one was presented (event 3014).
+
+    Only one read at a time; a card presented while one runs reads once
+    more after it, so the list shows every card.
+    """
+    if getattr(coordinator, "_unknown_cards_unsupported", False):
+        return
+    task = coordinator.__dict__.get("_unknown_cards_task")
+    if task is not None and not task.done():
+        coordinator._unknown_cards_again = True
+        return
+    coordinator._unknown_cards_again = False
+    coordinator._unknown_cards_task = coordinator.hass.async_create_background_task(
+        _async_read_unknown_cards_now(coordinator),
+        f"{DOMAIN} unknown cards after card event",
+    )
+
+
+async def _async_read_unknown_cards_now(coordinator: Any) -> None:
+    try:
+        async with coordinator._client_operation_lock:
+            await coordinator.client.async_ensure_connected()
+            # Not counted as the periodic read: the panel may store the card
+            # just after the event, the periodic read then still finds it.
+            read_at = coordinator.__dict__.get("_unknown_cards_read_at")
+            await coordinator._async_read_unknown_cards_locked(force=True)
+            if read_at is None:
+                coordinator.__dict__.pop("_unknown_cards_read_at", None)
+            else:
+                coordinator._unknown_cards_read_at = read_at
+        coordinator.async_set_updated_data(coordinator.state)
+    except Exception as err:  # noqa: BLE001 - best effort, read again later
+        _LOGGER.debug("Unknown cards not read after the card event: %s", err)
+    finally:
+        if coordinator.__dict__.pop("_unknown_cards_again", False):
+            coordinator.__dict__.pop("_unknown_cards_task", None)
+            _schedule_unknown_cards_read(coordinator)
+
+
+def _changed_list(
+    current: list[int], add: list[int] | None, remove: list[int] | None
+) -> list[int]:
+    """``current`` without ``remove`` and with ``add`` (order kept)."""
+    removed = set(remove or ())
+    result = [item for item in current if item not in removed]
+    result += [item for item in add or () if item not in result]
+    return result
+
+
+def _delay_save(
+    owner: Any, store: Store[Any], data: Callable[[], Any], delay: float
+) -> None:
+    """Save ``store`` after ``delay`` seconds and remember it, so the save
+    is written at unload rather than after it (see _async_flush_saves)."""
+    store.async_delay_save(data, delay)
+    saved = getattr(owner, "_saved_stores", None)
+    if not isinstance(saved, dict):
+        saved = {}
+        owner._saved_stores = saved
+    saved[store] = data
+
+
+def _engineer_enter_sent(coordinator: Any) -> set[str]:
+    """Entries where ENTER_FULL_ENGINEER_MODE was sent and the mode has not
+    been seen off since. In hass.data, so it survives a reload like the
+    engineer login itself."""
+    sent: set[str] = coordinator.hass.data.setdefault(
+        f"{DOMAIN}_engineer_enter_sent", set()
+    )
+    return sent
+
+
+def _engineer_mode_possible(coordinator: Any) -> bool:
+    """Whether the panel is, or may be, in engineer mode.
+
+    Unknown counts as "may be" only after ENTER was sent and neither a
+    summary nor a reply from the panel has shown the mode off since (a lost
+    reply); otherwise unknown (a panel that does not report ENG_MODE)
+    counts as off.
+    """
+    mode = coordinator.state.panel.engineer_mode
+    sent = _engineer_enter_sent(coordinator)
+    if mode is None:
+        return coordinator.entry.entry_id in sent
+    if mode is False:
+        sent.discard(coordinator.entry.entry_id)
+    return bool(mode)
+
+
 class RefusedValueError(ValueError):
     """A PIN or card refused before or by the panel; the message is translated.
 
@@ -205,6 +496,158 @@ class RefusedValueError(ValueError):
 # decoded with the user's key, has more than 8 digits (a wrong key); the
 # panel does not say which. 60: another user already has the card number.
 _USER_REFUSALS = {"59": "invalid_pin", "60": "duplicate_card"}
+
+
+@dataclass(frozen=True)
+class _WriteStep:
+    """One configuration change sent to the panel before SAVE_CONFIG.
+
+    ``check`` raises when the reply refuses the change. ``resend``: the
+    command may be sent again after a lost session (it sets a whole record:
+    EDIT_*), not for ADD/DELETE.
+    """
+
+    command: str
+    check: Callable[[str], Any]
+    resend: bool
+
+
+async def _async_send_write_step(client: Any, step: _WriteStep) -> str:
+    """Send one step; once more in a new session when it never went out,
+    or when its reply was lost and it may be sent again."""
+    try:
+        return await client.async_send_flexml(step.command)
+    except FlexCNotSent as err:
+        _LOGGER.debug("SPC configuration change not sent (%s); new session", err)
+        try:
+            await client.async_ensure_connected()
+        except FlexCConnectionError as again:
+            raise FlexCNotSent(str(again)) from again
+        return await client.async_send_flexml(step.command)
+    except FlexCError as err:
+        if not step.resend:
+            raise
+        _LOGGER.warning(
+            "SPC configuration change: reply lost (%s); sending it again "
+            "in a new session",
+            type(err).__name__,
+        )
+    try:
+        await client.async_ensure_connected()
+        return await client.async_send_flexml(step.command)
+    except FlexCError as err:
+        # The first one may have arrived: lost, not "never sent".
+        raise FlexCConnectionError(str(err)) from err
+
+
+async def _async_write_steps(
+    self: Any, steps: list[_WriteStep], part: str | None
+) -> None:
+    """See ``_async_write_locked``."""
+    _refuse_while_unsaved_change(self)
+    # User and profile changes move only TIME_USERS: no change-time read.
+    reads_syscfg = _moves_time_syscfg(steps)
+    before: datetime | None = None
+    changed = False
+    in_flight = False  # a step written, then interrupted
+    save = False
+    saved = False
+    unfinished = False
+    refused: Exception | None = None
+    lost: FlexCError | None = None
+    try:
+        if reads_syscfg:
+            before = await _async_read_syscfg(self)
+        for index, step in enumerate(steps):
+            written = getattr(self.client, "commands_written", 0)
+            try:
+                response = await _async_send_write_step(self.client, step)
+            except FlexCNotSent as err:
+                if not changed:
+                    raise
+                lost, unfinished = err, True
+                break
+            except FlexCError as err:
+                changed = True  # it may have arrived
+                lost = err
+                unfinished = index < len(steps) - 1
+                break
+            except BaseException:
+                # Cancelled or failed otherwise: held only if the command
+                # was handed to the socket.
+                in_flight = getattr(self.client, "commands_written", 0) != written
+                raise
+            try:
+                step.check(response)
+            except (FlexMLReplyError, RefusedValueError) as err:
+                if not changed:
+                    raise
+                refused = refused or err
+                continue
+            except FlexMLError as err:
+                # Unreadable reply: it may have been done.
+                changed = True
+                refused = refused or err
+                continue
+            changed = True
+        save = changed and not unfinished
+    finally:
+        # The commands may hold an encoded PIN or the engineer password.
+        steps.clear()
+        with suppress(NameError):
+            del step
+        try:
+            if save:
+                # Held until the save is confirmed (a failed or
+                # cancelled save leaves the change unsaved).
+                _hold_unsaved_change(self)
+                await self.client.async_ensure_connected()
+                await self._async_save_config_locked()
+                saved = True
+                _release_unsaved_change(self)
+                if reads_syscfg:
+                    # Right after the save, before waiting commands go.
+                    await _async_note_own_syscfg(self, before)
+        finally:
+            if (changed or in_flight) and not saved:
+                # Unfinished, failed or cancelled: may be held unsaved on
+                # the panel until it restarts.
+                _hold_unsaved_change(self)
+    await yield_to_priority(self._client_operation_lock)
+    if changed and part is not None:
+        if lost is not None:
+            self._mark_optional_stale(part)
+        elif refused is not None:
+            try:
+                await self._optional_reads[part](force=True)
+            except Exception as err:  # noqa: BLE001 - the refusal is the error
+                _LOGGER.warning("SPC %s not read again: %s", part, err)
+    if lost is not None and unfinished:
+        raise FlexMLError(
+            "The change could not be completed: the connection to the "
+            "panel was lost. Nothing was saved; the panel goes back to its "
+            "last saved configuration within about a minute (it restarts). "
+            "Changes are refused until then."
+        ) from lost
+    if lost is not None:
+        raise FlexMLError(
+            "The panel's reply was lost; the change may have been made "
+            "(it was saved if so). Check before trying again."
+        ) from lost
+    if refused is not None:
+        raise refused
+
+
+def _checked_by(name: str) -> Callable[[str], Any]:
+    return lambda response: parse_simple_reply(response, name)
+
+
+def _user_checked_by(name: str) -> Callable[[str], Any]:
+    def check(response: str) -> None:
+        with _user_refusal_as_message():
+            parse_simple_reply(response, name)
+
+    return check
 
 
 @contextmanager
@@ -232,6 +675,7 @@ def _wireless_entry(records: list[dict[str, Any]]) -> dict[str, Any]:
         "status_text": WIRELESS_STATUS.get(status) if status is not None else None,
         "receiver_id": newest.get("receiver_id"),
         "heard": len(records),
+        **report_facts(records),
     }
 
 
@@ -385,7 +829,17 @@ def _zone_state_from_status(raw_zone: dict[str, str]) -> ZoneState:
     )
 
 
-def _reconcile_zone_event_state(zone: ZoneState, previous: ZoneState | None) -> bool:
+def _zone_event_generations(coordinator: Any) -> dict[int, int]:
+    """Per zone, how many zone events arrived (to spot a read they overtook)."""
+    generations: dict[int, int] = coordinator.__dict__.setdefault(
+        "_zone_event_generation", {}
+    )
+    return generations
+
+
+def _reconcile_zone_event_state(
+    zone: ZoneState, previous: ZoneState | None, fresh: bool = True
+) -> bool:
     """Preserve event history, but clear stale tamper on confirmed normal status.
 
     Only a complete, explicitly normal status can override a missed restore
@@ -397,11 +851,16 @@ def _reconcile_zone_event_state(zone: ZoneState, previous: ZoneState | None) -> 
     zone.last_event = previous.last_event
     zone.event_tamper = previous.event_tamper
     zone.event_trouble = previous.event_trouble
-    # Alarm-zone tamper remains latched until an explicit 1300 restore.
-    # A normal PIR snapshot does not prove the panel alarm was restored.
+    # After a tamper event (1200, 1800) the panel's own alarm state shows
+    # whether the tamper alarm is still held: 4 while the cover is open and
+    # until it is restored (by the panel itself or at a keypad, per the
+    # section's setting), 0 once restored (checked 2026-12-23). So a read
+    # all 0 clears a tamper whose 1300 was missed, but only a read no event
+    # for the section overtook (``fresh``): one sent before the 1200 may be
+    # answered after it.
     last_event_id = (previous.last_event or {}).get("EV_ID")
     if (
-        str(last_event_id) not in ("1200", "1800")
+        (fresh or str(last_event_id) not in ("1200", "1800"))
         and zone.event_tamper is True
         and all(
             value == 0
@@ -597,6 +1056,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             hass, 1, f"{DOMAIN}.pin_keys.{entry.entry_id}"
         )
         self._pin_keys: dict[int, dict[str, Any]] = {}
+        # (session generation, permitted): VERIFY_USER_ON_PANEL allowed for
+        # the integration's login, so 65 to a user's login means right PIN.
+        self._verify_permitted: tuple[int, bool] | None = None
+        # Stores saved with a delay, with their data (flushed on unload).
+        self._saved_stores: dict[Store[Any], Callable[[], Any]] = {}
         self._user_names: dict[int, str] = {}
         self.client = FlexCClient(entry.data)
         self.client.set_event_callback(self._handle_flexc_event)
@@ -614,7 +1078,6 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         # Options at setup; a later data-only update (engineer login) must
         # not reload the integration.
         self.loaded_options: dict[str, Any] = dict(entry.options)
-        self._last_own_config_change: float | None = None
         # Programtekniker (engineer) login: kept in memory for this session,
         # or remembered in the config entry when the owner chose to.
         self._engineer: dict[str, Any] | None = None
@@ -642,13 +1105,33 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         # Monotonic generation for PIR EVENT transitions; used to reject
         # in-flight polling snapshots older than a received live EVENT.
         self._pir_event_generation: dict[int, int] = {}
+        # Bumped by every live area event, so an area status read that was
+        # in flight does not overwrite a newer mode or alarm.
+        self._area_event_generation: dict[int, int] = {}
         self.pir_slow_reads = PirSlowReadHistory()
         self._detected_door_ids: set[int] = set()
         self._door_discovery_complete = False
         self._detected_xbus_serials: set[str] = set()
         self._xbus_discovery_complete = False
         self._discovery_requested = False
-        self._client_operation_lock = asyncio.Lock()
+        self._client_operation_lock = ClientLock()
+        # Optional configuration reads (see _async_optional_read_locked).
+        self._optional_read_for: dict[str, Any] = {}
+        self._optional_read_at: dict[str, float] = {}
+        self._optional_read_time: dict[str, datetime] = {}
+        self._optional_retry_at: dict[str, float] = {}
+        self._optional_failures: dict[str, int] = {}
+        self._optional_hard_failures: dict[str, int] = {}
+        self._optional_unsupported: dict[str, int] = {}
+        self._optional_stale: set[str] = set()
+        # Parts whose last read failed: read again once their wait is over.
+        self._optional_refresh_due: set[str] = set()
+        # Wireless logs: whether a readable reply has come yet (until then
+        # "never heard" and "silent" are unknown), and per radio ID the
+        # timeouts in a row and when a too slow detector is asked again.
+        self._wireless_logs_read = False
+        self._wireless_timeouts: dict[str | None, int] = {}
+        self._wireless_skip_until: dict[str | None, float] = {}
         self._discovery_task: asyncio.Task[None] | None = None
         self._zone_poll_task: asyncio.Task[None] | None = None
         self._xbus_poll_task: asyncio.Task[None] | None = None
@@ -658,8 +1141,6 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
     # Commands that change the panel configuration themselves; a change of
     # TIME_SYSCFG right after one of them is ours and needs no reload.
-    _OWN_CONFIG_COMMANDS = ("SAVE_CONFIG",)
-    OWN_CHANGE_GRACE = 600.0
 
     def async_set_updated_data(self, data: SpcState) -> None:
         """Push new state to the entities without moving the periodic refresh.
@@ -672,7 +1153,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         periodic fetch in 4 minutes, pushes every 30 s).
         """
         self.data = data
-        self.last_update_success = True
+        # Pushes come from events and fast polls, so they show the panel is
+        # talking; a local push while FlexC is down does not hide a failed
+        # update (entities show unavailable then).
+        if getattr(self.client, "connected", False):
+            self.last_update_success = True
         self.async_update_listeners()
 
     def _check_configuration_change(self, previous: Any) -> None:
@@ -680,24 +1165,21 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         The panel moves TIME_SYSCFG on every configuration change (names,
         zones, doors, areas, X-BUS). A reload reads everything again, so
-        Home Assistant follows the panel. Changes made by this integration
-        (followed by SAVE_CONFIG) do not reload it: the first change seen
-        within OWN_CHANGE_GRACE of our own SAVE_CONFIG is taken as ours and
-        used up, so a later change made on the panel's web page still
-        reloads (found 2026-11-13: a rename on the web page a few minutes
-        after a profile edit from Home Assistant was never picked up).
+        Home Assistant follows the panel. Our own changes need no reload:
+        a zone or calendar write reads TIME_SYSCFG before its first step and
+        right after its save (lock held, ``_async_write_steps``) and takes
+        the new value as known only when the value before was the one
+        already known, so a change made on the web page before or after ours
+        still reloads. One made on the web page during our few seconds of
+        writing is taken as ours (the panel cannot tell them apart). No time window decides it (one
+        did 2026-11-13 to 2026-12-23 and hid web changes).
         """
         current = self.state.panel.configuration_changed
         if previous is None or current is None or current == previous:
             return
         if not self._discovery_complete:
-            return
-        last_own = self._last_own_config_change
-        if (
-            last_own is not None
-            and self.hass.loop.time() - last_own < self.OWN_CHANGE_GRACE
-        ):
-            self._last_own_config_change = None
+            # Discovery may have read the old names: reload once it is done.
+            self._configuration_change_unhandled = True
             return
         _LOGGER.info(
             "SPC configuration changed on the panel (%s); reloading to follow it",
@@ -717,10 +1199,6 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         def done(reply: str | None, error: str | None) -> None:
             _, result, _ = reply_result(reply or "")
-            if result == 0 and any(
-                name in self._OWN_CONFIG_COMMANDS for name in all_names
-            ):
-                self._last_own_config_change = self.hass.loop.time()
             now = dt_util.now().isoformat()
             for name in all_names:
                 self.command_results[name] = {
@@ -745,14 +1223,15 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         return radio_ids
 
     async def _async_read_wireless_sensor_locked(
-        self, radio_id: str | None
+        self, radio_id: str | None, *, retry: bool = True
     ) -> list[dict[str, Any]]:
         """Read one detector's wireless log, newest first (lock held).
 
         Without a radio ID the panel returns its first detector's log, which
         is how a first detector is found when none is known. With one, only
         the lines of that radio ID are kept: the panel answers an ID it does
-        not know with its first detector's log.
+        not know with its first detector's log. The panel update reads with
+        ``retry=False``: sent once, a lost connection is left to the next round.
         """
         command = build_log_command(
             "wireless",
@@ -760,14 +1239,101 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             self.client.command_username,
             self.client.command_password,
         )
-        response = await async_retry_read_once(
-            partial(self.client.async_send_flexml, command),
-            description="reading the wireless log",
+        send = partial(self.client.async_send_flexml, command)
+        response = (
+            await async_retry_read_once(send, description="reading the wireless log")
+            if retry
+            else await send()
         )
         records = parse_log(response, "wireless", dt_util.get_default_time_zone())
-        if radio_id is None:
+        if radio_id is None or radio_id == WIRELESS_ALL_SENSORS:
             return records
         return [r for r in records if str(r.get("radio_id") or "") == radio_id]
+
+    def _sync_wireless_issues(self) -> None:
+        """One repair issue per wireless problem, listing who has it.
+
+        Raised and cleared from the same overview as the card's Wireless tab.
+        Issues of problems that are gone (or of an earlier run) are deleted.
+        """
+        # Before the first update has finished there is no data to compare.
+        if getattr(self, "_wireless_read_at", None) is None or self.data is None:
+            return
+        from homeassistant.helpers import issue_registry as ir
+
+        from .wireless import wireless_overview, wireless_problem_names
+
+        try:
+            names = wireless_problem_names(wireless_overview(self, dt_util.now()))
+        except Exception:  # never let the issues stop polling
+            _LOGGER.exception("Could not work out the wireless detector problems")
+            return
+        prefix = f"wireless_{self.entry.entry_id}_"
+        wanted = {f"{prefix}{problem}": problem for problem in names}
+        registry = ir.async_get(self.hass)
+        for domain, issue_id in list(registry.issues):
+            if (
+                domain == DOMAIN
+                and issue_id.startswith(prefix)
+                and issue_id not in wanted
+            ):
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        for issue_id, problem in wanted.items():
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=(
+                    ir.IssueSeverity.ERROR
+                    if problem == "missing"
+                    else ir.IssueSeverity.WARNING
+                ),
+                translation_key=f"wireless_{problem}",
+                translation_placeholders={
+                    "count": str(len(names[problem])),
+                    "names": ", ".join(names[problem]),
+                },
+            )
+
+    async def _async_discover_wireless_locked(self) -> bool:
+        """Read every heard detector's log in one reply (lock held).
+
+        Finds detectors nobody has linked to a zone yet. Returns False when
+        the panel does not answer it, so the detectors are read one by one.
+        """
+        try:
+            records = await self._async_read_wireless_sensor_locked(
+                WIRELESS_ALL_SENSORS, retry=False
+            )
+        except FlexMLError as err:
+            _LOGGER.debug("Wireless discovery not answered: %s", err)
+            return False
+        except FlexCConnectionError:
+            # Lost session: try the discovery again next round, and fail the
+            # update as before. Any other FlexC failure (a timeout or a FlexC
+            # error message to the one big reply) also fails the update, and
+            # the detectors are read one by one from then on.
+            self._wireless_discovered = False
+            raise
+        found: dict[str, list[dict[str, Any]]] = {}
+        for record in records:
+            radio_id = str(record.get("radio_id") or "")
+            if radio_id.isdigit():
+                found.setdefault(radio_id, []).append(record)
+        sensors = dict(self.state.wireless_sensors)
+        log_read = {"log_read": dt_util.utcnow().isoformat()}
+        for radio_id, lines in found.items():
+            sensors[radio_id] = _wireless_entry(lines) | log_read
+        for radio_id in self._wireless_radio_ids():
+            if radio_id not in found:
+                # Not in the combined reply, which may hold only recent lines:
+                # unknown until its own log is read (no log_read here).
+                sensors[radio_id] = {**sensors.get(radio_id, {}), "heard": 0}
+        self.state.wireless_sensors = sensors
+        self.state.wireless_receiver = self.state.wireless_receiver or bool(found)
+        self._wireless_logs_read = True
+        return True
 
     async def _async_read_wireless_locked(self) -> None:
         """Read each wireless detector's log, at most every WIRELESS_LOG_INTERVAL.
@@ -778,6 +1344,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if getattr(self, "_wireless_unsupported", False):
             return
         now = time.monotonic()
+        if now < getattr(self, "_wireless_retry_at", 0.0):
+            return
         read_at = getattr(self, "_wireless_read_at", None)
         if (
             read_at is not None
@@ -785,29 +1353,75 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         ):
             return
         self._wireless_read_at = now
+        if not getattr(self, "_wireless_discovered", False):
+            self._wireless_discovered = True
+            if await self._async_discover_wireless_locked():
+                return
         radio_ids: list[str | None] = [*self._wireless_radio_ids()] or [None]
         sensors = dict(self.state.wireless_sensors)
         any_lines = False
+        unreadable = 0
+        timeouts = self._wireless_timeouts
+        skip_until = self._wireless_skip_until
         for radio_id in radio_ids:
+            if now < skip_until.get(radio_id, 0.0):
+                # Its reply was too slow twice in a row: let the others be
+                # read rather than ending the session on it every round.
+                continue
             try:
-                records = await self._async_read_wireless_sensor_locked(radio_id)
+                records = await self._async_read_wireless_sensor_locked(
+                    radio_id, retry=False
+                )
             except FlexMLError as err:
-                _LOGGER.debug("No wireless log: %s", err)
-                self._wireless_unsupported = True
-                return
+                if is_status_panel_unsupported(err):
+                    _LOGGER.debug("No wireless log: %s", err)
+                    self._wireless_unsupported = True
+                    return
+                # One unreadable reply: skip this detector until the next round.
+                _LOGGER.debug("Unreadable wireless log for %s: %s", radio_id, err)
+                unreadable += 1
+                continue
+            except FlexCError as err:
+                # Any FlexC failure leaves the client waiting for a fresh
+                # session: keep what was read and fail the update as before,
+                # so the other detectors do not wait for the transport.
+                self.state.wireless_sensors = sensors
+                # Every FlexC failure counts: a detector that always fails is
+                # skipped for a while, so the ones after it are read.
+                timeouts[radio_id] = timeouts.get(radio_id, 0) + 1
+                if timeouts[radio_id] >= 2:
+                    timeouts.pop(radio_id)
+                    skip_until[radio_id] = now + WIRELESS_UNREADABLE_RETRY
+                    _LOGGER.warning(
+                        "Wireless log for %s failed twice in a row (%s); not "
+                        "asked again for %d minutes",
+                        radio_id,
+                        type(err).__name__,
+                        WIRELESS_UNREADABLE_RETRY // 60,
+                    )
+                raise
+            timeouts.pop(radio_id, None)
+            self._wireless_logs_read = True
             any_lines = any_lines or bool(records)
+            # When this detector's own log was read: "silent" and "missing"
+            # are judged only on a log read after it should have reported.
+            log_read = {"log_read": dt_util.utcnow().isoformat()}
             if radio_id is None:
                 found = {str(r.get("radio_id") or "") for r in records}
                 for found_id in sorted(found - {""}):
                     lines = [r for r in records if r.get("radio_id") == found_id]
-                    sensors[found_id] = _wireless_entry(lines)
+                    sensors[found_id] = _wireless_entry(lines) | log_read
                 continue
             if records or radio_id not in sensors:
-                sensors[radio_id] = _wireless_entry(records)
+                sensors[radio_id] = _wireless_entry(records) | log_read
             else:
-                sensors[radio_id] = {**sensors[radio_id], "heard": 0}
+                sensors[radio_id] = {**sensors[radio_id], "heard": 0, **log_read}
         self.state.wireless_sensors = sensors
         self.state.wireless_receiver = self.state.wireless_receiver or any_lines
+        if unreadable == len(radio_ids):
+            # No detector gave a readable reply (a panel without a receiver
+            # can answer so): ask again only after WIRELESS_UNREADABLE_RETRY.
+            self._wireless_retry_at = now + WIRELESS_UNREADABLE_RETRY
 
     async def _async_check_login_locked(self) -> None:
         """Ask the panel about the command login once (VERIFY_USER_ON_PANEL).
@@ -974,75 +1588,214 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                     continue
                 self.note_door_unlocked(door_id, when, "exit_button")
 
-    async def _async_read_calendars_locked(self, force: bool = False) -> None:
-        """Read the panel calendars when the panel configuration changed.
+    async def _async_optional_read_locked(
+        self,
+        part: str,
+        stamp: Any,
+        read: Callable[[], Any],
+        *,
+        force: bool = False,
+        probe: bool = False,
+    ) -> bool:
+        """Read one optional part of the panel configuration (lock held).
 
-        Called with the client operation lock held. Best effort: a panel or
-        command profile without GET_CALENDAR_CONFIG only loses calendars.
+        Used for the intruder configuration, the users, the user profiles and
+        the calendars.
+
+        - Read at start-up, again when ``stamp`` (the panel's change times)
+          moves, at least every OPTIONAL_READ_MAX_AGE (every
+          OPTIONAL_READ_RETRY_AFTER when the panel reports no change times),
+          and after a failure once its wait is over. ``force`` (after our own change) and ``probe`` (the PIN
+          length before a PIN change) read at once.
+        - Sent once, never retried within the update.
+        - A reply that the command is not available or not permitted clears
+          the part until the next FlexC session.
+        - Any other failure keeps the last values, marks them stale (see
+          ``configuration_freshness``) and waits: OPTIONAL_READ_RETRY_AFTER,
+          doubled for every failure in a row, at most OPTIONAL_READ_MAX_AGE.
+          The wait is time only, so our own changes do not end it. A part
+          that failed twice in a row is not sent for ``force`` or ``probe``
+          while it waits either, so a reply too slow for the command
+          deadline does not end the session again and again.
+        - A FlexC failure (lost session, timeout, FlexC error message; the
+          client then waits for a fresh session) fails the panel update at
+          once, as before, so the steps after it do not wait for the
+          transport. Never for ``force`` or ``probe``: those only mark the
+          part stale, and a lost session there is not counted. A lost
+          session never counts towards "failing" (see _optional_failed).
+
+        Returns True when a command was sent, so the panel update reads at
+        most one part per update.
         """
-        if getattr(self, "_calendars_unsupported", False):
-            return
-        stamp = self.state.panel.configuration_changed
-        if (
-            not force
-            and self.state.calendars
-            and stamp is not None
-            and stamp == getattr(self, "_calendars_read_for", None)
-        ):
-            return
-        command = build_calendar_config_command(
-            self.client.command_username, self.client.command_password
-        )
+        now = time.monotonic()
+        waiting = now < self._optional_retry_at.get(part, 0.0)
+        if force or probe:
+            if waiting and self.optional_read_failing(part):
+                self._mark_optional_stale(part)
+                return False
+        else:
+            if self._optional_unsupported.get(part) == self.client.session_generation:
+                return False
+            if waiting:
+                return False
+            if (
+                part in self._optional_read_for
+                and part not in self._optional_refresh_due
+            ):
+                fresh = now - self._optional_read_at[part] < OPTIONAL_READ_MAX_AGE
+                # Unknown only when the panel reports none of the change
+                # times; a tuple compares the ones it does report.
+                known = stamp is not None and not (
+                    isinstance(stamp, tuple) and all(t is None for t in stamp)
+                )
+                if not known:
+                    # No change times to follow: read every
+                    # OPTIONAL_READ_RETRY_AFTER instead (not every update).
+                    fresh = (
+                        now - self._optional_read_at[part] < OPTIONAL_READ_RETRY_AFTER
+                    )
+                if fresh and (not known or self._optional_read_for[part] == stamp):
+                    return False
         try:
-            response = await async_retry_read_once(
-                partial(self.client.async_send_flexml, command),
-                description="reading calendars",
-            )
-            self.state.calendars = parse_calendar_config(response)
-            self.state.calendar_exceptions = parse_calendar_exceptions(response)
+            await read()
         except FlexMLError as err:
-            _LOGGER.info("GET_CALENDAR_CONFIG not available, skipping it: %s", err)
-            self._calendars_unsupported = True
-            return
-        self._calendars_read_for = stamp
+            if is_status_panel_unsupported(err):
+                # The read may have reconnected: the session that answered.
+                self._optional_unsupported[part] = self.client.session_generation
+                self._optional_read_for.pop(part, None)
+                self._optional_failures.pop(part, None)
+                self._optional_hard_failures.pop(part, None)
+                self._optional_retry_at.pop(part, None)
+                self._optional_stale.discard(part)
+                self._optional_refresh_due.discard(part)
+                self._optional_read_time.pop(part, None)
+                self._clear_optional(part)
+                _LOGGER.info(
+                    "Panel %s not available until the next FlexC session: %s",
+                    part,
+                    err,
+                )
+            else:
+                self._optional_failed(part, now, err)
+        except FlexCError as err:
+            if (force or probe) and isinstance(err, FlexCConnectionError):
+                # After our own change: read it again at the next update.
+                self._mark_optional_stale(part)
+            else:
+                self._optional_failed(part, now, err)
+            if not (force or probe):
+                raise
+        else:
+            self._optional_failures.pop(part, None)
+            self._optional_hard_failures.pop(part, None)
+            self._optional_retry_at.pop(part, None)
+            self._optional_stale.discard(part)
+            self._optional_refresh_due.discard(part)
+            self._optional_read_for[part] = stamp
+            self._optional_read_at[part] = now
+            self._optional_read_time[part] = dt_util.utcnow()
+        return True
 
-    async def _async_read_users_locked(self, force: bool = False) -> None:
-        """Read all users when the panel's user list changed (best effort).
+    def _optional_failed(self, part: str, now: float, err: Exception) -> None:
+        """Record a failed read: keep the values as stale and wait.
+
+        Every failure counts towards the wait. A lost session does not count
+        towards "failing" (``optional_read_failing``): it says nothing about
+        whether this part can be read.
+        """
+        failures = self._optional_failures.get(part, 0) + 1
+        self._optional_failures[part] = failures
+        if not isinstance(err, FlexCConnectionError):
+            self._optional_hard_failures[part] = (
+                self._optional_hard_failures.get(part, 0) + 1
+            )
+        wait = min(
+            OPTIONAL_READ_RETRY_AFTER * 2 ** (failures - 1), OPTIONAL_READ_MAX_AGE
+        )
+        self._optional_retry_at[part] = now + wait
+        self._mark_optional_stale(part)
+        # Never log the reply: it may hold personal data.
+        _LOGGER.log(
+            logging.WARNING if failures >= 2 else logging.INFO,
+            "Panel %s not read (%s, %d in a row); trying again in %d minutes",
+            part,
+            type(err).__name__,
+            failures,
+            wait // 60,
+        )
+
+    def optional_read_failing(self, part: str) -> bool:
+        """Return whether ``part`` failed twice or more in a row (lost
+        sessions not counted)."""
+        return self._optional_hard_failures.get(part, 0) >= 2
+
+    def _mark_optional_stale(self, part: str) -> None:
+        # Read again once the wait is over, also without a new change time.
+        self._optional_refresh_due.add(part)
+        if part in self._optional_read_for:
+            self._optional_stale.add(part)
+
+    def _clear_optional(self, part: str) -> None:
+        if part == "calendars":
+            self.state.calendars = {}
+            self.state.calendar_exceptions = {}
+        elif part == "users":
+            self.state.users = {}
+        elif part == "user_profiles":
+            self.state.user_profiles = {}
+        elif part == "intruder_config":
+            self.state.intruder_config = {}
+
+    def configuration_freshness(self, part: str) -> dict[str, Any]:
+        """Return when ``part`` was last read and whether a later read failed."""
+        read_time = self._optional_read_time.get(part)
+        return {
+            "last_read": read_time.isoformat() if read_time is not None else None,
+            "stale": part in self._optional_stale,
+        }
+
+    async def _async_read_calendars_locked(self, force: bool = False) -> bool:
+        """Read the panel calendars (see ``_async_optional_read_locked``)."""
+
+        async def read() -> None:
+            response = await self.client.async_send_flexml(
+                build_calendar_config_command(
+                    self.client.command_username, self.client.command_password
+                )
+            )
+            calendars = parse_calendar_config(response)
+            exceptions = parse_calendar_exceptions(response)
+            self.state.calendars = calendars
+            self.state.calendar_exceptions = exceptions
+
+        return await self._async_optional_read_locked(
+            "calendars", self.state.panel.configuration_changed, read, force=force
+        )
+
+    async def _async_read_users_locked(self, force: bool = False) -> bool:
+        """Read all users (see ``_async_optional_read_locked``).
 
         Only fields without secrets are kept (see flexc/users.py).
         """
-        if getattr(self, "_users_unsupported", False):
-            return
-        stamp = self.state.panel.users_changed
-        if (
-            not force
-            and self.state.users
-            and stamp is not None
-            and stamp == getattr(self, "_users_read_for", None)
-        ):
-            return
-        command = build_users_command(
-            0, self.client.command_username, self.client.command_password
-        )
-        try:
-            response = await async_retry_read_once(
-                partial(self.client.async_send_flexml, command),
-                description="reading users",
+
+        async def read() -> None:
+            response = await self.client.async_send_flexml(
+                build_users_command(
+                    0, self.client.command_username, self.client.command_password
+                )
             )
-            records = parse_user_records(response)
-        except FlexMLError as err:
-            _LOGGER.info("GET_USER_CONFIG not available, skipping users: %s", err)
-            self._users_unsupported = True
-            return
-        users = {}
-        for record in records:
-            try:
-                user = public_user(record)
-            except (KeyError, ValueError):
-                continue
-            users[user.user_id] = user
-        self.state.users = users
-        self._users_read_for = stamp
+            users = {}
+            for record in parse_user_records(response):
+                try:
+                    user = public_user(record)
+                except (KeyError, ValueError):
+                    continue
+                users[user.user_id] = user
+            self.state.users = users
+
+        return await self._async_optional_read_locked(
+            "users", self.state.panel.users_changed, read, force=force
+        )
 
     async def _async_read_user_record_locked(self, user_id: int) -> dict[str, str]:
         """Read one user's whole record, secrets included (lock held, not stored)."""
@@ -1071,10 +1824,17 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         card_number: str | None = None,
         card_options: dict[str, bool] | None = None,
         language: int | None = None,
+        no_date_limit: bool = False,
+        valid_from: date | None = None,
+        valid_until: date | None = None,
+        add_profiles: list[int] | None = None,
+        remove_profiles: list[int] | None = None,
     ) -> None:
         """Change a user's name, profiles, dates, card or language.
 
         Read-modify-write: the record is read just before the edit.
+        ``valid_from``/``valid_until``: a date not given keeps the one in
+        that record. ``start_date``/``end_date`` are panel day numbers.
 
         The record is read just before the edit and sent back whole without
         WEBPASS_DATA; secrets are not kept after the call.
@@ -1082,6 +1842,25 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_record_locked(user_id)
+            if add_profiles or remove_profiles:
+                profiles = _changed_list(
+                    profiles
+                    if profiles is not None
+                    else [
+                        int(record[field])
+                        for field in PROFILE_FIELDS
+                        if record.get(field, "0") not in ("", "0")
+                    ],
+                    add_profiles,
+                    remove_profiles,
+                )
+            if no_date_limit:
+                start_date, end_date = "0", "0"
+            elif valid_from is not None or valid_until is not None:
+                start_date, end_date = validity_dates(
+                    valid_from or spc_date(record.get("START_DATE")),
+                    valid_until or spc_date(record.get("END_DATE")),
+                )
             updated = apply_user_changes(
                 record,
                 name=name,
@@ -1096,11 +1875,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 updated, self.client.command_username, self.client.command_password
             )
             del record, updated
-            response = await self.client.async_send_flexml(command)
-            del command
-            with _user_refusal_as_message():
-                parse_simple_reply(response, "EDIT_USER")
-            await self._async_save_config_locked()
+            try:
+                await self._async_write_locked(
+                    [_WriteStep(command, _user_checked_by("EDIT_USER"), True)],
+                    part="users",
+                )
+            finally:
+                del command
             await self._async_read_users_locked(force=True)
         _LOGGER.info("SPC user %d changed", user_id)
         self.async_set_updated_data(self.state)
@@ -1137,7 +1918,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         return {str(user_id): dict(value) for user_id, value in self._pin_keys.items()}
 
     def _store_pin_keys(self) -> None:
-        self._pin_key_store.async_delay_save(self._save_pin_keys, 1)
+        _delay_save(self, self._pin_key_store, self._save_pin_keys, 1)
 
     def pin_managed_numbers(self) -> list[int]:
         """User numbers whose PIN can be changed without the current PIN.
@@ -1185,7 +1966,9 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         FlexC logs in once as the user, with its name and the PIN as the
         password (checked 2026-12-07): a wrong PIN answers 54; the right PIN
-        answers 65 when the user's profile has no FlexC right, or the user.
+        answers 65 when the user's profile has no FlexC right (trusted only
+        when the command itself is permitted, see
+        ``_async_verify_permitted_locked``), or the user.
         A user outside its validity dates answers 54 even with the right PIN.
 
         Returns "right", "wrong", "not_valid_now" (outside the validity
@@ -1206,12 +1989,54 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             )
             login = parse_verify_user(response)
         except FlexMLReplyError as err:
-            return {"65": "right", "54": "wrong"}.get(str(err.code), "unknown")
+            code = str(err.code)
+            if code == "54":
+                return "wrong"
+            if code == "65" and await self._async_verify_permitted_locked():
+                return "right"
+            return "unknown"
         except (FlexCError, FlexMLError):
             return "unknown"
         if str(login["user_id"]) == record.get("USER_ID"):
             return "right"
         return "unknown"
+
+    async def _async_verify_permitted_locked(self) -> bool:
+        """Whether 65 to a user's login can mean "right PIN" (lock held).
+
+        65 is also the panel's answer to a command not ticked in the ATS
+        Command Profile, which may come before the PIN is checked. So 65
+        counts as the right PIN only when VERIFY_USER_ON_PANEL itself is
+        permitted: the integration's own login is let through. Then the 65
+        comes from the user's profile, checked after the PIN (a wrong PIN
+        answers 54). Asked once per FlexC session; a read, nothing changes.
+        """
+        generation = self.client.session_generation
+        known = getattr(self, "_verify_permitted", None)
+        if known is not None and known[0] == generation:
+            return known[1]
+        try:
+            parse_verify_user(
+                await self.client.async_send_flexml(
+                    build_verify_user_command(
+                        self.client.command_username, self.client.command_password
+                    )
+                )
+            )
+        except FlexMLReplyError as err:
+            if str(err.code) not in ("17", "65", "103"):
+                return False
+            _LOGGER.warning(
+                "SPC: VERIFY_USER_ON_PANEL is not permitted for the "
+                "integration's login (RESULT %s), so PINs cannot be checked",
+                err.code,
+            )
+            self._verify_permitted = (generation, False)
+            return False
+        except (FlexCError, FlexMLError):
+            return False
+        self._verify_permitted = (generation, True)
+        return True
 
     async def _async_require_pin_locked(
         self, user_id: int, record: dict[str, str], pin: str
@@ -1226,6 +2051,37 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 }.get(result, "pin_check_failed"),
                 {"user_id": str(user_id)},
             )
+
+    async def _async_check_pin_length(self, pin: str) -> None:
+        """Like ``_check_pin_length``, reading the PIN length first if unknown.
+
+        Right after start-up the panel settings may not be read yet. They are
+        read now; when that fails the change is refused before any PIN is
+        sent. Only when the panel does not allow the read, or it has failed
+        twice or more in a row, is the PIN sent as given, as before.
+        """
+        if not self.state.intruder_config:
+            async with self._client_operation_lock:
+                await self.client.async_ensure_connected()
+                await self._async_read_intruder_config_locked(probe=True)
+            unsupported = (
+                self._optional_unsupported.get("intruder_config")
+                == self.client.session_generation
+            )
+            read_ok = (
+                "intruder_config" in self._optional_read_for
+                and "intruder_config" not in self._optional_refresh_due
+            )
+            if (
+                not self.state.intruder_config
+                and not read_ok
+                and not unsupported
+                and not self.optional_read_failing("intruder_config")
+            ):
+                # Not read just now: refuse rather than send unchecked. A read
+                # that worked but holds no PIN length sends it as given.
+                raise RefusedValueError("pin_length_unknown", {})
+        self._check_pin_length(pin)
 
     def _check_pin_length(self, pin: str) -> None:
         """Refuse a new PIN whose length is not the panel's PIN length.
@@ -1261,7 +2117,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         The PINs, the key and the record only live in memory during the call
         and are never logged. The new PIN is read back and must log in.
         """
-        self._check_pin_length(new_pin)
+        await self._async_check_pin_length(new_pin)
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_record_locked(user_id)
@@ -1277,26 +2133,42 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             else:
                 raise RefusedValueError("current_pin_needed", {"user_id": str(user_id)})
             expected = encode_pin(key, new_pin)
-            updated = {**record, "PIN": expected}
-            command = build_edit_user_command(
-                updated, self.client.command_username, self.client.command_password
-            )
-            del record, updated, key
-            response = await self.client.async_send_flexml(command)
-            del command
-            with _user_refusal_as_message():
-                parse_simple_reply(response, "EDIT_USER")
-            await self._async_save_config_locked()
-            check = await self._async_read_user_record_locked(user_id)
-            ok = check.get("PIN", "").upper() == expected
-            del expected
+            ok: bool | None = None
             try:
-                if ok:
-                    await self._async_check_new_pin_locked(user_id, check, new_pin)
+                updated = {**record, "PIN": expected}
+                command = build_edit_user_command(
+                    updated, self.client.command_username, self.client.command_password
+                )
+                del record, updated
+                key = ""
+                try:
+                    await self._async_write_locked(
+                        [_WriteStep(command, _user_checked_by("EDIT_USER"), True)],
+                        part="users",
+                    )
+                finally:
+                    del command
+                check: dict[str, str] | None = None
+                try:
+                    check = await self._async_read_user_record_locked(user_id)
+                    ok = check.get("PIN", "").upper() == expected
+                    if ok:
+                        await self._async_check_new_pin_locked(user_id, check, new_pin)
+                except (FlexCError, FlexMLError) as err:
+                    # Saved; only the check failed. Not reported as a failure.
+                    _LOGGER.warning(
+                        "SPC user %d PIN was changed and saved, but could not "
+                        "be checked: %s",
+                        user_id,
+                        type(err).__name__,
+                    )
+                finally:
+                    check = None
+                    await self._async_read_users_locked(force=True)
             finally:
-                del check
-                await self._async_read_users_locked(force=True)
-        if not ok:
+                # Not kept in a traceback either (a refusal, a failed save).
+                expected = key = ""
+        if ok is False:
             raise FlexMLError(f"PIN of user {user_id} did not read back as set")
         _LOGGER.info("SPC user %d PIN changed", user_id)
         self.async_set_updated_data(self.state)
@@ -1323,7 +2195,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 f"User {user_id}: no PIN key stored; create the user once in the "
                 "panel and allow PIN changes without the current PIN for it"
             )
-        self._check_pin_length(pin)
+        await self._async_check_pin_length(pin)
         with _user_refusal_as_message():
             await self._async_send_panel_command(
                 build_add_user_command(
@@ -1342,9 +2214,20 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 save=True,
             )
         async with self._client_operation_lock:
-            record = await self._async_read_user_record_locked(user_id)
+            record: dict[str, str] | None = None
             try:
+                await self.client.async_ensure_connected()
+                record = await self._async_read_user_record_locked(user_id)
                 await self._async_check_new_pin_locked(user_id, record, pin)
+            except (FlexCError, FlexMLError) as err:
+                # Added and saved; only the check failed. Not reported as a
+                # failure (a retry would be refused: the number is in use).
+                _LOGGER.warning(
+                    "SPC user %d was added and saved, but its PIN could not be "
+                    "checked: %s",
+                    user_id,
+                    type(err).__name__,
+                )
             finally:
                 del record
                 await self._async_read_users_locked(force=True)
@@ -1358,6 +2241,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             ),
             "DELETE_USER",
             save=True,
+            part="users",
         )
         async with self._client_operation_lock:
             await self._async_read_users_locked(force=True)
@@ -1376,11 +2260,20 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             )
         return parse_user_status(response)
 
-    async def async_assign_unknown_card(self, user_id: int, index: int = 1) -> None:
-        """Give a user the card of unknown card ``index`` (1 = newest).
+    async def async_assign_unknown_card(
+        self, user_id: int, index: int = 1, presented: str | None = None
+    ) -> None:
+        """Give a user an unknown card (EDIT_USER); the number is never shown.
 
-        Like the web page's "Okänt kort": the number is read from
-        GET_UNKNOWN_CARDS and written with EDIT_USER; it is never shown.
+        Like the web page's "Okänt kort". ``presented`` names the card: its
+        time to the second as the Unknown cards sensor shows it
+        (``last_presented_seconds``, or the panel's raw ts14). The card with
+        exactly that time in a fresh GET_UNKNOWN_CARDS is given, wherever it
+        is in the list; none (presented again since, gone, or mistyped):
+        refused and the fresh list shown; two (the same second): refused.
+        Without ``presented`` (kept for old calls) the card at ``index``
+        (1 = newest) is given only if the list Home Assistant shows still
+        has the same card there.
         """
         command = build_unknown_cards_command(
             self.client.command_username, self.client.command_password
@@ -1388,7 +2281,42 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             response = await self.client.async_send_flexml(command)
+        fresh = parse_unknown_cards(response)
+        if presented is not None:
+            wanted = presented.strip()
+            same = [
+                number
+                for number, card in enumerate(fresh, start=1)
+                if wanted
+                and wanted
+                in {
+                    card.get("last_presented_seconds", "").strip(),
+                    card.get("last_presented_ts14", "").strip(),
+                }
+            ]
+            if len(same) > 1:
+                del response
+                raise RefusedValueError("unknown_card_time_ambiguous", {})
+            if not same:
+                self.state.unknown_cards = fresh
+                del response
+                self.async_set_updated_data(self.state)
+                raise RefusedValueError("unknown_cards_changed", {})
+            card_number = unknown_card_number(response, same[0])
+            del response
+            await self.async_edit_user(user_id, card_number=card_number)
+            return
         card_number = unknown_card_number(response, index)
+        shown = getattr(self.state, "unknown_cards", None) or []
+        try:
+            shown_number = check_card_number(shown[index - 1].get("card_no", ""))
+        except (IndexError, ValueError):
+            shown_number = None
+        if shown_number != card_number:
+            self.state.unknown_cards = fresh
+            del response, card_number
+            self.async_set_updated_data(self.state)
+            raise RefusedValueError("unknown_cards_changed", {})
         del response
         await self.async_edit_user(user_id, card_number=card_number)
 
@@ -1430,44 +2358,34 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         self.async_set_updated_data(self.state)
         return self.state.unknown_cards
 
-    async def _async_read_user_profiles_locked(self, force: bool = False) -> None:
-        """Read all user profiles when users or configuration changed (best effort).
+    async def _async_read_user_profiles_locked(self, force: bool = False) -> bool:
+        """Read all user profiles (see ``_async_optional_read_locked``).
 
         It is not known which change time the panel moves when a profile
         changes, so both are watched.
         """
-        if getattr(self, "_user_profiles_unsupported", False):
-            return
-        stamp = (self.state.panel.users_changed, self.state.panel.configuration_changed)
-        if (
-            not force
-            and self.state.user_profiles
-            and None not in stamp
-            and stamp == getattr(self, "_user_profiles_read_for", None)
-        ):
-            return
-        command = build_user_profile_config_command(
-            0, self.client.command_username, self.client.command_password
-        )
-        try:
-            response = await async_retry_read_once(
-                partial(self.client.async_send_flexml, command),
-                description="reading user profiles",
+
+        async def read() -> None:
+            response = await self.client.async_send_flexml(
+                build_user_profile_config_command(
+                    0, self.client.command_username, self.client.command_password
+                )
             )
-            records = parse_user_profile_records(response)
-        except FlexMLError as err:
-            _LOGGER.info("GET_USER_PROFILE_CONFIG not available, skipping it: %s", err)
-            self._user_profiles_unsupported = True
-            return
-        profiles = {}
-        for record in records:
-            try:
-                profile = user_profile(record)
-            except (KeyError, ValueError):
-                continue
-            profiles[profile.profile_id] = profile
-        self.state.user_profiles = profiles
-        self._user_profiles_read_for = stamp
+            profiles = {}
+            for record in parse_user_profile_records(response):
+                try:
+                    profile = user_profile(record)
+                except (KeyError, ValueError):
+                    continue
+                profiles[profile.profile_id] = profile
+            self.state.user_profiles = profiles
+
+        return await self._async_optional_read_locked(
+            "user_profiles",
+            (self.state.panel.users_changed, self.state.panel.configuration_changed),
+            read,
+            force=force,
+        )
 
     async def _async_read_user_profile_record_locked(
         self, profile_id: int
@@ -1497,20 +2415,35 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         areas: list[int] | None = None,
         calendar: int | None = None,
         doors: dict[int, str | None] | None = None,
+        add_areas: list[int] | None = None,
+        remove_areas: list[int] | None = None,
     ) -> None:
-        """Change a profile (read-modify-write, sent once). UNTESTED on a panel."""
+        """Change a profile (read-modify-write, sent once). UNTESTED on a panel.
+
+        ``add_areas``/``remove_areas`` change the areas the profile has in
+        the record read just before the change.
+        """
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
             record = await self._async_read_user_profile_record_locked(profile_id)
+            if add_areas or remove_areas:
+                areas = _changed_list(
+                    areas
+                    if areas is not None
+                    else list(areas_from_mask(record.get("AREAS", "0"))),
+                    add_areas,
+                    remove_areas,
+                )
             updated = apply_profile_changes(
                 record, name=name, areas=areas, calendar=calendar, doors=doors
             )
             command = build_edit_user_profile_command(
                 updated, self.client.command_username, self.client.command_password
             )
-            response = await self.client.async_send_flexml(command)
-            parse_simple_reply(response, "EDIT_USER_PROFILE")
-            await self._async_save_config_locked()
+            await self._async_write_locked(
+                [_WriteStep(command, _checked_by("EDIT_USER_PROFILE"), True)],
+                part="user_profiles",
+            )
             await self._async_read_user_profiles_locked(force=True)
         _LOGGER.info("SPC user profile %d changed", profile_id)
         self.async_set_updated_data(self.state)
@@ -1530,6 +2463,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             ),
             "ADD_USER_PROFILE",
             save=True,
+            part="user_profiles",
         )
         async with self._client_operation_lock:
             await self._async_read_user_profiles_locked(force=True)
@@ -1543,55 +2477,99 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             ),
             "DELETE_USER_PROFILE",
             save=True,
+            part="user_profiles",
         )
         async with self._client_operation_lock:
             await self._async_read_user_profiles_locked(force=True)
         self.async_set_updated_data(self.state)
 
-    async def _async_read_intruder_config_locked(self) -> None:
-        """Read READ_INTRUDER_CFG when the configuration changed (best effort)."""
-        if getattr(self, "_intruder_config_unsupported", False):
-            return
-        stamp = self.state.panel.configuration_changed
-        if (
-            self.state.intruder_config
-            and stamp is not None
-            and stamp == getattr(self, "_intruder_config_read_for", None)
-        ):
-            return
-        command = build_intruder_config_command(
-            self.client.command_username, self.client.command_password
-        )
-        try:
-            response = await async_retry_read_once(
-                partial(self.client.async_send_flexml, command),
-                description="reading intruder configuration",
-            )
-            self.state.intruder_config = parse_intruder_config(response)
-        except FlexMLError as err:
-            _LOGGER.info("READ_INTRUDER_CFG not available, skipping it: %s", err)
-            self._intruder_config_unsupported = True
-            return
-        self._intruder_config_read_for = stamp
-        try:
+    async def _async_read_intruder_config_locked(
+        self, force: bool = False, probe: bool = False
+    ) -> bool:
+        """Read READ_INTRUDER_CFG and the installed languages (optional read).
+
+        See ``_async_optional_read_locked``. The languages are a second,
+        smaller command; when it fails only the languages are left out.
+        """
+
+        async def read() -> None:
             response = await self.client.async_send_flexml(
-                build_language_config_command(
+                build_intruder_config_command(
                     self.client.command_username, self.client.command_password
                 )
             )
-            self.state.installed_languages = parse_installed_languages(response)
-        except FlexMLError as err:
-            _LOGGER.debug("READ_LANG_CFG not available: %s", err)
+            self.state.intruder_config = parse_intruder_config(response)
+            try:
+                response = await self.client.async_send_flexml(
+                    build_language_config_command(
+                        self.client.command_username, self.client.command_password
+                    )
+                )
+                self.state.installed_languages = parse_installed_languages(response)
+            except FlexMLError as err:
+                _LOGGER.debug("READ_LANG_CFG not available: %s", err)
+            except FlexCError as err:
+                # The settings above were read and count as read; the FlexC
+                # failure fails the update afterwards.
+                lost.append(err)
+
+        lost: list[FlexCError] = []
+        sent = await self._async_optional_read_locked(
+            "intruder_config",
+            self.state.panel.configuration_changed,
+            read,
+            force=force,
+            probe=probe,
+        )
+        if lost:
+            # The settings are fresh, but read the languages again after the
+            # wait rather than only at the next change.
+            self._optional_failed("intruder_config", time.monotonic(), lost[0])
+            if not (force or probe):
+                raise lost[0]
+        return sent
+
+    async def _async_read_calendars_now_locked(self) -> None:
+        """Read the calendars right before a change (lock held).
+
+        A change starts from what the panel has now, never from the copy
+        read earlier (it may be old, or stale after a failed read). A
+        failure raises before anything is written.
+        """
+        response = await self.client.async_send_flexml(
+            build_calendar_config_command(
+                self.client.command_username, self.client.command_password
+            )
+        )
+        self.state.calendars = parse_calendar_config(response)
+        self.state.calendar_exceptions = parse_calendar_exceptions(response)
+
+    def _calendar_for_change(self, calendar_id: int) -> Any:
+        calendar = self.state.calendars.get(calendar_id)
+        if calendar is None:
+            raise RefusedValueError(
+                "unknown_calendar", {"calendar_id": str(calendar_id)}
+            )
+        return calendar
 
     async def async_set_calendar_week(
         self,
         calendar_id: int,
         week_type: int,
-        days: dict[str, list[CalendarPeriod]],
+        changes: dict[str, list[CalendarPeriod]],
     ) -> None:
-        """Replace one week type of a calendar (sent once)."""
+        """Replace the given days of one week type; the other days are kept
+        as the panel has them now (sent once)."""
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
+            await self._async_read_calendars_now_locked()
+            calendar = self._calendar_for_change(calendar_id)
+            days = {
+                day: list(
+                    changes.get(day, calendar.weeks.get(week_type, {}).get(day, []))
+                )
+                for day in CALENDAR_DAYS
+            }
             command = build_edit_calendar_week_command(
                 calendar_id,
                 week_type,
@@ -1599,44 +2577,73 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self.client.command_username,
                 self.client.command_password,
             )
-            response = await self.client.async_send_flexml(command)
-            parse_simple_reply(response, "EDIT_CALENDAR_WEEK")
-            await self._async_save_config_locked()
+            await self._async_write_locked(
+                [_WriteStep(command, _checked_by("EDIT_CALENDAR_WEEK"), True)],
+                part="calendars",
+            )
             await self._async_read_calendars_locked(force=True)
         self.async_set_updated_data(self.state)
 
-    async def async_set_calendar(self, calendar: Any) -> None:
-        """Replace a calendar's name and week types (sent once).
+    async def async_set_calendar(
+        self,
+        calendar_id: int,
+        *,
+        name: str | None = None,
+        week_types: str | None = None,
+    ) -> None:
+        """Change a calendar's name and/or week types (sent once).
 
-        EDIT_CALENDAR clears the times of all three week types on the panel
-        (seen on an SPC4300, 3.14.1), so the times read before are sent back
-        with EDIT_CALENDAR_WEEK before the configuration is saved.
+        ``week_types`` replaces the first weeks; later weeks keep their type.
+        Everything else is kept as the panel has it now. EDIT_CALENDAR clears
+        the times of all three week types on the panel (seen on an SPC4300,
+        3.14.1), so the times just read are sent back with EDIT_CALENDAR_WEEK
+        before the configuration is saved.
         """
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
+            await self._async_read_calendars_now_locked()
+            current = self._calendar_for_change(calendar_id)
+            calendar = replace(
+                current,
+                name=current.name if name is None else name,
+                week_types=current.week_types
+                if week_types is None
+                else week_types + current.week_types[len(week_types) :],
+            )
             command = build_edit_calendar_command(
                 calendar, self.client.command_username, self.client.command_password
             )
-            response = await self.client.async_send_flexml(command)
-            parse_simple_reply(response, "EDIT_CALENDAR")
-            for week_type in (1, 2, 3):
-                days = {
-                    day: list(calendar.weeks.get(week_type, {}).get(day, []))
-                    for day in CALENDAR_DAYS
-                }
-                response = await self.client.async_send_flexml(
-                    build_edit_calendar_week_command(
-                        calendar.calendar_id,
-                        week_type,
-                        days,
-                        self.client.command_username,
-                        self.client.command_password,
-                    )
-                )
-                parse_simple_reply(response, "EDIT_CALENDAR_WEEK")
-            await self._async_save_config_locked()
+            # EDIT_CALENDAR clears the week times: the weeks are always sent
+            # after it, also when a reply was lost (see _async_write_locked).
+            await self._async_write_locked(
+                [_WriteStep(command, _checked_by("EDIT_CALENDAR"), True)]
+                + self._week_steps(calendar.calendar_id, calendar.weeks),
+                part="calendars",
+            )
             await self._async_read_calendars_locked(force=True)
         self.async_set_updated_data(self.state)
+
+    def _week_steps(
+        self, calendar_id: int, weeks: dict[int, dict[str, list[CalendarPeriod]]]
+    ) -> list[_WriteStep]:
+        """EDIT_CALENDAR_WEEK for all three week types (empty days included)."""
+        return [
+            _WriteStep(
+                build_edit_calendar_week_command(
+                    calendar_id,
+                    week_type,
+                    {
+                        day: list(weeks.get(week_type, {}).get(day, []))
+                        for day in CALENDAR_DAYS
+                    },
+                    self.client.command_username,
+                    self.client.command_password,
+                ),
+                _checked_by("EDIT_CALENDAR_WEEK"),
+                True,
+            )
+            for week_type in (1, 2, 3)
+        ]
 
     async def async_add_calendar(
         self,
@@ -1648,50 +2655,91 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         """Add a calendar with its week times (ADD_CALENDAR, weeks, SAVE_CONFIG)."""
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
-            response = await self.client.async_send_flexml(
-                build_add_calendar_command(
-                    calendar_id,
-                    name,
-                    week_types,
-                    self.client.command_username,
-                    self.client.command_password,
-                )
-            )
-            parse_simple_reply(response, "ADD_CALENDAR")
-            for week_type in (1, 2, 3):
-                days = {
-                    day: list(weeks.get(week_type, {}).get(day, []))
-                    for day in CALENDAR_DAYS
-                }
-                response = await self.client.async_send_flexml(
-                    build_edit_calendar_week_command(
-                        calendar_id,
-                        week_type,
-                        days,
-                        self.client.command_username,
-                        self.client.command_password,
+            await self._async_write_locked(
+                [
+                    _WriteStep(
+                        build_add_calendar_command(
+                            calendar_id,
+                            name,
+                            week_types,
+                            self.client.command_username,
+                            self.client.command_password,
+                        ),
+                        _checked_by("ADD_CALENDAR"),
+                        False,
                     )
-                )
-                parse_simple_reply(response, "EDIT_CALENDAR_WEEK")
-            await self._async_save_config_locked()
+                ]
+                + self._week_steps(calendar_id, weeks),
+                part="calendars",
+            )
             await self._async_read_calendars_locked(force=True)
         self.async_set_updated_data(self.state)
 
-    async def async_set_calendar_exception(self, exception: Any, add: bool) -> None:
-        """Add or replace an exception day (ADD/EDIT_CALEX + SAVE_CONFIG)."""
-        await self._async_send_panel_command(
-            build_calendar_exception_command(
-                exception,
-                add,
-                self.client.command_username,
-                self.client.command_password,
-            ),
-            "ADD_CALEX" if add else "EDIT_CALEX",
-            save=True,
-        )
+    async def async_add_calendar_exception(self, exception: Any) -> int:
+        """Add an exception day (ADD_CALEX + SAVE_CONFIG, sent once).
+
+        Without an ID (0) the first free ID on the panel now is used.
+        Returns the ID.
+        """
         async with self._client_operation_lock:
-            await self._async_read_calendars_locked(force=True)
+            await self.client.async_ensure_connected()
+            await self._async_read_calendars_now_locked()
+            if not exception.exception_id:
+                free = next(
+                    (
+                        n
+                        for n in range(1, 256)
+                        if n not in self.state.calendar_exceptions
+                    ),
+                    None,
+                )
+                if free is None:
+                    raise RefusedValueError("no_free_calendar_exception", {})
+                exception = replace(exception, exception_id=free)
+            await self._async_send_calendar_exception_locked(exception, add=True)
         self.async_set_updated_data(self.state)
+        return int(exception.exception_id)
+
+    async def async_edit_calendar_exception(
+        self, exception_id: int, changes: dict[str, Any]
+    ) -> None:
+        """Change an exception day (EDIT_CALEX + SAVE_CONFIG, sent once).
+
+        Fields not in ``changes`` are kept as the panel has them now.
+        """
+        async with self._client_operation_lock:
+            await self.client.async_ensure_connected()
+            await self._async_read_calendars_now_locked()
+            current = self.state.calendar_exceptions.get(exception_id)
+            if current is None:
+                raise RefusedValueError(
+                    "unknown_calendar_exception", {"exception_id": str(exception_id)}
+                )
+            await self._async_send_calendar_exception_locked(
+                replace(current, **changes), add=False
+            )
+        self.async_set_updated_data(self.state)
+
+    async def _async_send_calendar_exception_locked(
+        self, exception: Any, *, add: bool
+    ) -> None:
+        name = "ADD_CALEX" if add else "EDIT_CALEX"
+        await self._async_write_locked(
+            [
+                _WriteStep(
+                    build_calendar_exception_command(
+                        exception,
+                        add,
+                        self.client.command_username,
+                        self.client.command_password,
+                    ),
+                    _checked_by(name),
+                    not add,
+                )
+            ],
+            part="calendars",
+        )
+        await self._async_read_calendars_locked(force=True)
 
     async def async_delete_calendar_exception(self, exception_id: int) -> None:
         """Delete an exception day (DELETE_CALEX + SAVE_CONFIG)."""
@@ -1701,6 +2749,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             ),
             "DELETE_CALEX",
             save=True,
+            part="calendars",
         )
         async with self._client_operation_lock:
             self.state.calendar_exceptions.pop(exception_id, None)
@@ -1718,6 +2767,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             ),
             "DELETE_CALENDAR",
             save=True,
+            part="calendars",
         )
         async with self._client_operation_lock:
             self.state.calendars.pop(calendar_id, None)
@@ -1845,7 +2895,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             return
         task = getattr(self, "_panel_status_refresh_task", None)
         if task is not None and not task.done():
+            # A read is under way and may already have been answered: read
+            # once more after it, so this event's change is not missed.
+            self._panel_status_refresh_again = True
             return
+        self._panel_status_refresh_again = False
         self._panel_status_refresh_task = self.hass.async_create_background_task(
             self._async_refresh_panel_status(),
             f"{DOMAIN} panel status after fault event",
@@ -1859,6 +2913,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         except Exception as err:  # noqa: BLE001 - best effort, polled again later
             _LOGGER.debug("Panel status read after fault event failed: %s", err)
             return
+        finally:
+            if getattr(self, "_panel_status_refresh_again", False):
+                self._panel_status_refresh_again = False
+                self.__dict__.pop("_panel_status_refresh_task", None)
+                self._schedule_panel_status_refresh()
         self.async_set_updated_data(self.state)
 
     async def async_read_log(
@@ -1957,6 +3016,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         except (FlexCError, FlexMLError) as err:
             _LOGGER.warning("Could not set the SPC panel clock (not repeated): %s", err)
             return
+        self._note_clock_set()
         _LOGGER.info(
             "SPC panel clock was %+d s off; set to %s", offset, sent[-1].isoformat()
         )
@@ -1976,6 +3036,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             )
         parse_simple_reply(response, "SET_CLOCK")
         self._clock_sync_refused = False
+        self._note_clock_set()
         _LOGGER.info("SPC panel clock set to %s", sent[-1].isoformat())
         await self.async_request_refresh()
 
@@ -2052,18 +3113,82 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         _LOGGER.info("SPC configuration saved on the second try")
 
     async def _async_send_panel_command(
-        self, command: str, name: str, *, save: bool = False
+        self,
+        command: str,
+        name: str,
+        *,
+        save: bool = False,
+        part: str | None = None,
     ) -> None:
         """Send one state-changing command once and check its reply.
 
-        ``save`` sends SAVE_CONFIG after a configuration change.
+        ``save`` sends SAVE_CONFIG after a configuration change (see
+        ``_async_write_locked``).
         """
         async with self._client_operation_lock:
             await self.client.async_ensure_connected()
+            if save:
+                await self._async_write_locked(
+                    [_WriteStep(command, _checked_by(name), name.startswith("EDIT_"))],
+                    part=part,
+                )
+                return
             response = await self.client.async_send_flexml(command)
             parse_simple_reply(response, name)
-            if save:
-                await self._async_save_config_locked()
+
+    @property
+    def _optional_reads(self) -> dict[str, Callable[..., Awaitable[Any]]]:
+        return {
+            "users": self._async_read_users_locked,
+            "user_profiles": self._async_read_user_profiles_locked,
+            "calendars": self._async_read_calendars_locked,
+        }
+
+    async def _async_write_locked(
+        self,
+        steps: list[_WriteStep],
+        *,
+        part: str | None = None,
+    ) -> None:
+        """Send configuration changes and save them (lock held, connected).
+
+        A change the panel holds but has not saved makes it restart within
+        about a minute and go back to its last saved configuration. So a
+        change is saved whole or not at all:
+
+        - The first step refused, or never sent: nothing changed, nothing
+          saved, reported as a failure.
+        - A later step refused: the remaining steps are still sent (a
+          calendar's week times after EDIT_CALENDAR cleared them), the
+          change is saved and the refusal reported.
+        - A command that never went out is sent once more in a new session.
+          A lost reply to an EDIT_* step: sent again once in a new session
+          (it sets a whole record).
+        - A lost session that leaves steps unsent: nothing is saved (the
+          panel goes back to how it was), reported as not completed.
+        - A lost reply to the last step: saved, reported as "may have been
+          made".
+
+        Alarm and door commands waiting for the lock go first only after the
+        save, never between the steps (the panel restarts a few seconds
+        after an unsaved change).
+
+        ``part`` (users, user_profiles, calendars): after a change that was
+        saved but is reported as refused, it is read again at once; after a
+        lost session it is marked stale and read again at the next update
+        (the panel may be restarting). Callers re-read themselves on
+        success.
+
+        After an unfinished change (or a failed save) the panel holds it
+        unsaved until it restarts; any SAVE_CONFIG before that would keep
+        it. So further changes are refused for ``UNSAVED_CHANGE_WAIT``
+        seconds.
+        """
+        try:
+            await _async_write_steps(self, steps, part)
+        except BaseException as err:
+            _clear_exception_frames(err)
+            raise
 
     async def async_silence_bells(self) -> None:
         """Silence all bells (CMD_SILENCE_ALL_BELLS). UNTESTED on a panel."""
@@ -2138,7 +3263,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         A login that is not remembered ends after ENGINEER_IDLE_LOGOUT
         seconds without use, like the web page, but never while the panel
-        is in engineer mode (it is needed to leave it).
+        is in engineer mode, or may be (it is needed to leave it).
         """
         session = self._engineer
         if session is None:
@@ -2146,7 +3271,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if (
             not session["remember"]
             and time.monotonic() - session["last_used"] > ENGINEER_IDLE_LOGOUT
-            and not self.state.panel.engineer_mode
+            and not _engineer_mode_possible(self)
         ):
             self._engineer = None
             self._keep_engineer_session()
@@ -2222,6 +3347,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         Refused while the panel is in engineer mode: the login is needed to
         leave it, as on the web page.
         """
+        # Refused only when the panel is known to be in engineer mode; when
+        # unknown, logging out is the user's choice (the idle logout waits).
         if self.state.panel.engineer_mode:
             raise FlexMLError("Leave engineer mode before logging out")
         self._engineer = None
@@ -2260,7 +3387,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         installer mode and takes the whole record, so the record is read,
         changed and sent whole; the panel answers an accepted change with an
         empty reply. The record is read back after SAVE_CONFIG and a
-        difference is reported as an error.
+        difference is reported as an error; a failed read-back is only
+        logged (the change is saved).
         """
         credentials = self.engineer_credentials()
         if credentials is None:
@@ -2280,38 +3408,66 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             updated = apply_zone_changes(record, **changes)
             if all(updated[key] == record[key] for key in updated):
                 return record
-            response = await self.client.async_send_flexml(
-                build_edit_zone_command(updated, *credentials)
+            await self._async_write_locked(
+                [
+                    _WriteStep(
+                        build_edit_zone_command(updated, *credentials),
+                        parse_edit_zone_reply,
+                        True,
+                    )
+                ]
             )
-            parse_edit_zone_reply(response)
-            await self._async_save_config_locked()
-            response = await self.client.async_send_flexml(
-                build_get_zone_config_command(
-                    zone_id, self.client.command_username, self.client.command_password
+            after: dict[str, str] | None = None
+            try:
+                response = await self.client.async_send_flexml(
+                    build_get_zone_config_command(
+                        zone_id,
+                        self.client.command_username,
+                        self.client.command_password,
+                    )
                 )
-            )
-            after = parse_zone_config(response, zone_id)
+                after = parse_zone_config(response, zone_id)
+            except (FlexCError, FlexMLError) as err:
+                # Saved; only the check failed. Not reported as a failure.
+                _LOGGER.warning(
+                    "SPC zone %d was changed and saved, but could not be read "
+                    "back to check it: %s",
+                    zone_id,
+                    err,
+                )
+            # The reload below reads everything (an installer's change saved
+            # with ours too), so the update waiting for the lock must not
+            # schedule a second one in the background. Last under the lock:
+            # from here to the shielded reload nothing waits, so nothing can
+            # cancel in between.
+            known = await _async_read_syscfg(self, engineer_mode_ok=True)
+            if known is not None:
+                self.state.panel.configuration_changed = known
         if self._engineer is not None:
             self._engineer["last_used"] = time.monotonic()
+        _LOGGER.info("SPC zone %d configuration changed", zone_id)
+        # Read everything again, awaited: the change moved TIME_SYSCFG, so
+        # the next update would reload anyway, in the background (a zone
+        # change is made in engineer mode, where it is never taken as ours).
+        # While a reload runs no action of the integration can be called
+        # (2-5 s on the reference panel, 2026-12-06), so a script that
+        # changes a zone and then leaves engineer mode would fail. The
+        # engineer login survives the reload (kept in hass.data).
+        # Shielded: a cancelled script must not stop it halfway (the entry
+        # would be left unloaded).
+        if not await asyncio.shield(
+            self.hass.config_entries.async_reload(self.entry.entry_id)
+        ):
+            _LOGGER.warning(
+                "SPC zone %d was changed and saved, but reloading the "
+                "integration to show the change failed",
+                zone_id,
+            )
+        if after is None:
+            return updated
         wrong = [key for key in updated if after.get(key) != updated[key]]
         if wrong:
             raise FlexMLError(f"Zone {zone_id} saved but reads back different {wrong}")
-        _LOGGER.info("SPC zone %d configuration changed", zone_id)
-        if after["NAME"] != record["NAME"] or after["AREA"] != record["AREA"]:
-            # Names and areas are read at setup; our own SAVE_CONFIG does not
-            # trigger the reload a change on the panel would. The reload is
-            # awaited: while it runs no action of the integration can be
-            # called (2-5 s on the reference panel, 2026-12-06), so a script
-            # that renames a zone and then leaves engineer mode would fail.
-            # The engineer login survives the reload (kept in hass.data).
-            if not await self.hass.config_entries.async_reload(self.entry.entry_id):
-                _LOGGER.warning(
-                    "SPC zone %d was changed and saved, but reloading the "
-                    "integration to show the new name or area failed",
-                    zone_id,
-                )
-        else:
-            await self.async_request_refresh()
         return after
 
     async def async_set_engineer_mode(self, enter: bool) -> None:
@@ -2322,15 +3478,34 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         command_name = (
             "ENTER_FULL_ENGINEER_MODE" if enter else "EXIT_FULL_ENGINEER_MODE"
         )
-        async with self._client_operation_lock:
-            await self.client.async_ensure_connected()
-            command = build_engineer_mode_command(enter, *credentials)
-            response = await self.client.async_send_flexml(command)
-        parse_simple_reply(response, command_name)
-        if self._engineer is not None:
-            self._engineer["last_used"] = time.monotonic()
-        _LOGGER.info("SPC engineer mode %s", "entered" if enter else "exited")
-        await self.async_request_refresh()
+        try:
+            async with self._client_operation_lock:
+                await self.client.async_ensure_connected()
+                command = build_engineer_mode_command(enter, *credentials)
+                pending = self.entry.entry_id in _engineer_enter_sent(self)
+                if enter:
+                    # Until a fresh summary says otherwise, the panel may be
+                    # in engineer mode (a lost reply): keep the login.
+                    self.state.panel.engineer_mode = None
+                    _engineer_enter_sent(self).add(self.entry.entry_id)
+                response = await self.client.async_send_flexml(command)
+            try:
+                parse_simple_reply(response, command_name)
+            except FlexMLReplyError:
+                # The panel refused ENTER, and no earlier ENTER may have gone
+                # through: not in engineer mode. Kept otherwise (a refused
+                # EXIT, or a garbled reply, says nothing about the mode).
+                if enter and not pending:
+                    _engineer_enter_sent(self).discard(self.entry.entry_id)
+                raise
+            if not enter:
+                _engineer_enter_sent(self).discard(self.entry.entry_id)
+            if self._engineer is not None:
+                self._engineer["last_used"] = time.monotonic()
+            _LOGGER.info("SPC engineer mode %s", "entered" if enter else "exited")
+        finally:
+            # Also after a failure: the panel may have changed mode anyway.
+            await self.async_request_refresh()
 
     async def async_restore_panel_tamper(self) -> None:
         """Restore last event-confirmed panel tamper state, if available."""
@@ -2429,7 +3604,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             unlocked_user_id=user_id,
             unlocked_user_name=user_name,
         )
-        self._door_history_store.async_delay_save(self._save_door_history, 1)
+        _delay_save(self, self._door_history_store, self._save_door_history, 1)
 
     HA_REQUEST_WINDOW = 30.0
 
@@ -2466,7 +3641,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if isinstance(previous, datetime) and previous >= when:
             return
         history["opened_at"] = when
-        self._door_history_store.async_delay_save(self._save_door_history, 1)
+        _delay_save(self, self._door_history_store, self._save_door_history, 1)
 
     def _save_door_history(self) -> dict[str, Any]:
         return {
@@ -2545,6 +3720,33 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 if field in history:
                     setattr(area, field, history[field])
 
+    def _note_clock_set(self) -> None:
+        """Remember how far the panel clock was set back (it ran ahead)."""
+        offset = getattr(getattr(self.state, "panel", None), "clock_offset", None)
+        if isinstance(offset, int | float) and offset > 0:
+            self._clock_set_back = (float(offset), time.monotonic())
+
+    def _event_time_is_older(self, event_time: datetime, newest: datetime) -> bool:
+        """Whether a mode event is provably older than the newest one seen.
+
+        Panel times have no zone, so the clock going back makes newer events
+        look older: in the repeated hour when daylight saving time ends, and
+        for a while after the panel clock was set back. Within those steps an
+        earlier time is not proof.
+        """
+        if event_time >= newest:
+            return False
+        allowed = 0.0
+        if (
+            event_time.replace(fold=0).utcoffset()
+            != event_time.replace(fold=1).utcoffset()
+        ):
+            allowed = 3600.0
+        step = getattr(self, "_clock_set_back", None)
+        if step is not None and time.monotonic() - step[1] < CLOCK_STEP_MEMORY:
+            allowed = max(allowed, step[0] + 60.0)
+        return (newest - event_time).total_seconds() > allowed
+
     def _apply_area_history_event(self, event: dict[str, str]) -> bool:
         """Track arm/disarm events without accepting duplicates or stale events."""
         event_id = _int_value(event.get("EV_ID"))
@@ -2567,7 +3769,10 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             (value for value in timestamps if isinstance(value, datetime)),
             default=None,
         )
-        if newest is not None and timestamp <= newest:
+        if newest is not None and (
+            timestamp == newest
+            or SpcFlexCCoordinator._event_time_is_older(self, timestamp, newest)
+        ):
             return False
         kind = "disarm" if event_id == 3501 else "arm"
         user_name = event.get("USER_NAME") or None
@@ -2582,7 +3787,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             }
         )
         self._merge_area_history(area)
-        self._area_history_store.async_delay_save(self._save_area_history, 1)
+        _delay_save(self, self._area_history_store, self._save_area_history, 1)
         return True
 
     def _handle_session_ready(self, generation: int) -> None:
@@ -2624,12 +3829,22 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 except asyncio.CancelledError:
                     raise
                 except (FlexCError, FlexMLError) as err:
+                    # Not tried again for this connection (that would loop
+                    # at once); the next periodic update reads the state.
+                    self._last_reconciled_generation = generation
                     _LOGGER.warning(
                         "FlexC state reconciliation for connection #%d was interrupted: %s",
                         generation,
                         err,
                     )
-                    return
+                    continue
+                except Exception:
+                    self._last_reconciled_generation = generation
+                    _LOGGER.exception(
+                        "FlexC state reconciliation for connection #%d failed",
+                        generation,
+                    )
+                    continue
 
                 if self._pending_reconcile_generation != generation:
                     _LOGGER.info(
@@ -2662,12 +3877,15 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
 
         if self._area_discovery_complete and self._detected_area_ids:
             area_ids = sorted(self._detected_area_ids)
+            before = dict(self.__dict__.get("_area_event_generation", {}))
             raw_areas = await async_retry_read_once(
                 lambda: self.client.async_get_area_status(area_ids),
                 description="reconciling areas after reconnect",
             )
             for raw_area in raw_areas:
                 area = _area_state_from_status(raw_area, timezone)
+                if _area_event_during_read(self, area.area_id, before):
+                    continue
                 previous_area = self.state.areas.get(area.area_id)
                 if previous_area is not None:
                     # Some reconnect responses omit history attributes. Absence
@@ -2710,6 +3928,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             zone_ids = sorted(self._detected_zone_ids)
             for index in range(0, len(zone_ids), ZONE_POLL_BATCH_SIZE):
                 batch = zone_ids[index : index + ZONE_POLL_BATCH_SIZE]
+                await yield_to_priority(self._client_operation_lock)
+                zone_events = _zone_event_generations(self)
+                events_before = {
+                    zone_id: zone_events.get(zone_id, 0) for zone_id in batch
+                }
                 raw_zones = await async_retry_read_once(
                     partial(self.client.async_get_zone_status, batch),
                     description=f"reconciling zones {batch[0]}..{batch[-1]} after reconnect",
@@ -2717,7 +3940,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 for raw_zone in raw_zones:
                     zone = _zone_state_from_status(raw_zone)
                     previous_zone = self.state.zones.get(zone.zone_id)
-                    event_changed = _reconcile_zone_event_state(zone, previous_zone)
+                    event_changed = _reconcile_zone_event_state(
+                        zone,
+                        previous_zone,
+                        fresh=zone.zone_id in events_before
+                        and zone_events.get(zone.zone_id, 0)
+                        == events_before[zone.zone_id],
+                    )
                     if (
                         previous_zone is None
                         or previous_zone.raw != zone.raw
@@ -2779,14 +4008,32 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                     }
                     for alert in alerts
                 ]
+                await yield_to_priority(self._client_operation_lock)
                 await self._async_read_panel_status_locked()
                 await self._async_read_ethernet_counters_locked()
-                await self._async_read_calendars_locked()
-                await self._async_read_intruder_config_locked()
-                await self._async_read_users_locked()
-                await self._async_read_user_profiles_locked()
+                # Optional configuration: at most one part per update once all
+                # were read, so an alarm command waits for at most one reply.
+                # The panel settings first: they hold the PIN length that
+                # every PIN change is checked against.
+                # A part never read yet (start-up, reload) does not count
+                # towards the limit, so all of them are there from the first
+                # update: an edit right after start-up must not start from an
+                # empty user list.
+                for part, read_part in (
+                    ("intruder_config", self._async_read_intruder_config_locked),
+                    ("users", self._async_read_users_locked),
+                    ("user_profiles", self._async_read_user_profiles_locked),
+                    ("calendars", self._async_read_calendars_locked),
+                ):
+                    first = part not in self._optional_read_for
+                    await yield_to_priority(self._client_operation_lock)
+                    if await read_part() and not first:
+                        break
+                await yield_to_priority(self._client_operation_lock)
                 await self._async_check_login_locked()
                 await self._async_read_wireless_locked()
+                self._sync_wireless_issues()
+                await yield_to_priority(self._client_operation_lock)
                 await self._async_read_unknown_cards_locked()
                 if not alerts:
                     self.state.faults.modem_1_fault = False
@@ -2812,14 +4059,18 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                         if ats_status:
                             ats = _ats_state_from_status(ats_status, timezone)
                             self.state.ats[ats.ats_id] = ats
+                await yield_to_priority(self._client_operation_lock)
                 if self._area_discovery_complete and self._detected_area_ids:
                     area_ids = sorted(self._detected_area_ids)
+                    before = dict(self.__dict__.get("_area_event_generation", {}))
                     raw_areas = await async_retry_read_once(
                         lambda: self.client.async_get_area_status(area_ids),
                         description="reading area status",
                     )
                     for raw_area in raw_areas:
                         area = _area_state_from_status(raw_area, timezone)
+                        if _area_event_during_read(self, area.area_id, before):
+                            continue
                         previous = self.state.areas.get(area.area_id)
                         if previous is not None and previous.mode != area.mode:
                             _LOGGER.warning(
@@ -2854,6 +4105,22 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             and self._zone_discovery_complete
             and self._door_discovery_complete
             and self._xbus_discovery_complete
+        )
+
+    def async_start_live_check(self) -> None:
+        """Follow the FlexC connection for entity availability (see
+        ``panel_reachable``) and tell the entities when it changes."""
+        self._live_shown = panel_reachable(self)
+
+        @callback
+        def _check(_now: datetime) -> None:
+            reachable = panel_reachable(self)
+            if reachable != self._live_shown:
+                self._live_shown = reachable
+                self.async_update_listeners()
+
+        self.entry.async_on_unload(
+            async_track_time_interval(self.hass, _check, LIVE_CHECK_INTERVAL)
         )
 
     def async_start_background_discovery(self) -> None:
@@ -2895,6 +4162,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self._ats_discovery_complete = True
                 # X-BUS first: zones and doors are placed on its hardware.
                 detected_xbus_serials: set[str] = set()
+                await yield_to_priority(self._client_operation_lock)
                 raw_xbus_devices = await async_retry_read_once(
                     partial(async_get_xbus_status, self.client),
                     description="discovering X-BUS devices",
@@ -2917,7 +4185,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self._xbus_discovery_complete = True
                 detected_area_ids: set[int] = set()
                 raw_areas = await async_retry_read_once(
-                    lambda: async_discover_areas(self.client, AREA_DISCOVERY_MAX_ID),
+                    lambda: async_discover_areas(
+                        self.client,
+                        AREA_DISCOVERY_MAX_ID,
+                        partial(yield_to_priority, self._client_operation_lock),
+                    ),
                     description="discovering areas",
                 )
                 for raw_area in raw_areas:
@@ -2929,7 +4201,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self._area_discovery_complete = True
                 detected_zone_ids: set[int] = set()
                 raw_zones = await async_retry_read_once(
-                    lambda: async_discover_zones(self.client, ZONE_DISCOVERY_MAX_ID),
+                    lambda: async_discover_zones(
+                        self.client,
+                        ZONE_DISCOVERY_MAX_ID,
+                        partial(yield_to_priority, self._client_operation_lock),
+                    ),
                     description="discovering zones",
                 )
                 for raw_zone in raw_zones:
@@ -2940,7 +4216,11 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 self._zone_discovery_complete = True
                 detected_door_ids: set[int] = set()
                 raw_doors = await async_retry_read_once(
-                    lambda: async_discover_doors(self.client, DOOR_DISCOVERY_MAX_ID),
+                    lambda: async_discover_doors(
+                        self.client,
+                        DOOR_DISCOVERY_MAX_ID,
+                        partial(yield_to_priority, self._client_operation_lock),
+                    ),
                     description="discovering doors",
                 )
                 for raw_door in raw_doors:
@@ -2964,6 +4244,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 }
                 for user_id in sorted(known_user_ids):
                     try:
+                        await yield_to_priority(self._client_operation_lock)
                         name = await self.client.async_get_user_name(user_id)
                     except (FlexCError, FlexMLError, ValueError):
                         # Responses may contain private fields: never log them.
@@ -2981,6 +4262,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 sorted(self._detected_xbus_serials),
             )
             self.async_set_updated_data(self.state)
+            if self.__dict__.pop("_configuration_change_unhandled", False):
+                _LOGGER.info(
+                    "SPC configuration changed on the panel during discovery; "
+                    "reloading to follow it"
+                )
+                self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
+                return
             self._schedule_zone_polling()
             self._schedule_xbus_polling()
         except asyncio.CancelledError:
@@ -3040,6 +4328,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                     previous_poll_started = poll_started
                     raw_zones: list[dict[str, str]] = []
                     poll_event_generations: dict[int, int] = {}
+                    zone_events_before: dict[int, int] = {}
                     batch_timings: list[tuple[int, int, float]] = []
                     # Release the coordinator operation lock between batches
                     # so area/door/user commands are not queued behind an
@@ -3066,6 +4355,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                                 zone_id: self._pir_event_generation.get(zone_id, 0)
                                 for zone_id in batch
                             }
+                            zone_events = _zone_event_generations(self)
+                            zone_events_before.update(
+                                {
+                                    zone_id: zone_events.get(zone_id, 0)
+                                    for zone_id in batch
+                                }
+                            )
                             batch_zones = await async_retry_read_once(
                                 partial(self.client.async_get_zone_status, batch),
                                 description=f"polling zones {batch[0]}..{batch[-1]}",
@@ -3150,7 +4446,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                             # during this request. Keep the newer PIR state;
                             # a subsequent poll will reconcile it.
                             zone.logic_input = previous.logic_input
-                        event_changed = _reconcile_zone_event_state(zone, previous)
+                        event_changed = _reconcile_zone_event_state(
+                            zone,
+                            previous,
+                            fresh=zone.zone_id in zone_events_before
+                            and _zone_event_generations(self).get(zone.zone_id, 0)
+                            == zone_events_before[zone.zone_id],
+                        )
                         # Temporary beta diagnostic: log motion-zone changes only.
                         # A nonzero actuation counter may reveal motion that
                         # returned to idle before the status read completed.
@@ -3426,6 +4728,16 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                     )
                     self._schedule_xbus_polling()
 
+    async def _async_flush_saves(self) -> None:
+        """Write the delayed saves now, so none is left to fire after an
+        unload (it would write a file back after the entry was removed)."""
+        for store, data in list(getattr(self, "_saved_stores", {}).items()):
+            try:
+                await store.async_save(data())
+            except Exception:  # noqa: BLE001 - best effort on unload
+                _LOGGER.warning("Could not save %s on unload", store.key)
+        await self.activity.async_flush()
+
     async def async_shutdown(self) -> None:
         self._discovery_requested = False
         if self._activity_handle is not None:
@@ -3462,6 +4774,8 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             with suppress(asyncio.CancelledError):
                 await discovery_task
         await self.client.async_close()
+        # Last, after the event and poll tasks that may schedule saves.
+        await self._async_flush_saves()
 
     @staticmethod
     def _reconcile_area_intrusion(area: AreaState, previous: AreaState | None) -> None:
@@ -3469,11 +4783,18 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if area.mode == 0:
             return
         if previous is not None and previous.mode == area.mode:
+            # Same mode, but unset (and set again) in between, for example
+            # while FlexC was down: the alarm was reset at the panel.
+            for field in ("last_unset_time", "last_set_time"):
+                before, now = getattr(previous, field), getattr(area, field)
+                if before is not None and now is not None and now > before:
+                    return
             area.active_alarm_zones = set(previous.active_alarm_zones)
             area.triggered_alarm_zones = set(previous.triggered_alarm_zones)
             area.alarm_event_active = previous.alarm_event_active
 
     def _handle_flexc_event(self, event: dict[str, str]) -> None:
+
         # Diagnostic only: do not log raw EVENT attributes (may contain user data).
         def _number(key: str) -> int | None:
             try:
@@ -3516,11 +4837,13 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
         if fault_changed and str(event.get("EV_ID")) in ("5206", "5207"):
             panel_tamper = self.state.faults.panel_tamper
             if panel_tamper is not None:
-                self._tamper_store.async_delay_save(
-                    lambda: {"panel_tamper": panel_tamper}, 1
+                _delay_save(
+                    self, self._tamper_store, lambda: {"panel_tamper": panel_tamper}, 1
                 )
         if event_id in PANEL_ALERT_EVENT_IDS:
             self._schedule_panel_status_refresh()
+        if event_id == UNKNOWN_CARD_EVENT_ID:
+            _schedule_unknown_cards_read(self)
         panel_changed = apply_panel_event(self.state.panel, event)
         history_changed = SpcFlexCCoordinator._apply_area_history_event(self, event)
         # Ignore duplicate/out-of-order mode events; preserve the current mode.
@@ -3547,12 +4870,15 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             is_mode_event
             and event_time is not None
             and latest_time is not None
-            and event_time < latest_time
+            and SpcFlexCCoordinator._event_time_is_older(self, event_time, latest_time)
         )
         area_changed = (
             False if stale_mode_event else apply_area_event(self.state.areas, event)
         )
         intrusion_changed = apply_area_intrusion_event(self.state.areas, event)
+        if area_id is not None and (area_changed or intrusion_changed):
+            generations = self.__dict__.setdefault("_area_event_generation", {})
+            generations[area_id] = generations.get(area_id, 0) + 1
         if event_id in (1100, 1101) and area_id is not None and zone_id is not None:
             area = self.state.areas.get(area_id)
             if (
@@ -3597,6 +4923,9 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 _alarm_snapshot(),
             )
         zone_changed = apply_zone_event(self.state.zones, event)
+        if zone_id is not None:
+            generations = _zone_event_generations(self)
+            generations[zone_id] = generations.get(zone_id, 0) + 1
         if event_id in (2100, 2101) and zone_id is not None:
             zone = self.state.zones.get(zone_id)
             if (

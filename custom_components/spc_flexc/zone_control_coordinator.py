@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from .activity import SOURCE_EVENT
 from .bus_events import async_fire_panel_event
+from .client_lock import priority_lock
 from .const import DOOR_POLL_INTERVAL, DOOR_POLL_PHASE
 from .coordinator import (
     SpcFlexCCoordinator,
@@ -22,7 +25,12 @@ from .coordinator import (
     door_state_from_status,
     poll_delay_for_phase,
 )
-from .flexc.connection import FlexCCommandTimeout, FlexCError
+from .flexc.connection import (
+    FlexCCommandTimeout,
+    FlexCConnectionError,
+    FlexCError,
+    FlexCNotSent,
+)
 from .flexc.flexml import (
     FlexMLError,
     build_door_config_command,
@@ -42,6 +50,9 @@ from .logbook import describe_panel_event
 from .models import DoorState
 
 _LOGGER = logging.getLogger(__name__)
+
+# Seconds between new tries to read a door configuration that failed.
+DOOR_CONFIG_RETRY = 600.0
 DOOR_ACTIONS = {5, 6, 7, 8}
 # Persistent door actions empirically validated against SPC door MODE values.
 # Action 5 is a transient pulse and deliberately has no verifiable target mode.
@@ -125,6 +136,33 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
             apply_config_sides(door, self.state.areas)
             _LOGGER.debug("Door %d GRANTED_TIME=%s", door_id, door.granted_time)
 
+    async def _async_retry_door_configs(self) -> None:
+        """Read again door configurations that failed (every 10 minutes).
+
+        Without it a door whose GRANTED_TIME, contacts and sides could not be
+        read at start-up kept missing them until the next reload.
+        """
+        missing = [
+            door_id
+            for door_id in self._detected_door_ids
+            if (door := self.state.doors.get(door_id)) is not None
+            and door.granted_time is None
+        ]
+        if not missing:
+            return
+        now = time.monotonic()
+        tried = self.__dict__.get("_door_config_tried_at")
+        if tried is not None and now - tried < DOOR_CONFIG_RETRY:
+            return
+        self._door_config_tried_at = now
+        await self._async_read_door_configs()
+        if any(
+            (door := self.state.doors.get(door_id)) is not None
+            and door.granted_time is not None
+            for door_id in missing
+        ):
+            self.async_set_updated_data(self.state)
+
     def _schedule_door_polling(self) -> None:
         """Start periodic status polling for discovered access-control doors."""
         if not self._should_run_polling():
@@ -157,6 +195,7 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
                     raw_doors = await self._async_read_doors(door_ids)
                     if self._update_door_states(raw_doors):
                         self.async_set_updated_data(self.state)
+                    await self._async_retry_door_configs()
                 except asyncio.CancelledError:
                     raise
                 except (FlexCError, FlexMLError) as err:
@@ -426,7 +465,7 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
             action,
             self.client.connected,
         )
-        async with self._client_operation_lock:
+        async with priority_lock(self._client_operation_lock):
             lock_acquired_at = loop.time()
             _LOGGER.info(
                 "Door %d operation lock acquired after %.3fs: action=%d connected=%s",
@@ -461,7 +500,11 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
                 _LOGGER.info(
                     "Door %d control accepted by SPC: action=%d", door_id, action
                 )
-            except FlexCCommandTimeout:
+            except FlexCNotSent:
+                raise
+            except (FlexCCommandTimeout, FlexCConnectionError):
+                # Sent, but the reply was lost (timed out or the session was
+                # replaced): handled the same way.
                 control_timed_out = True
                 _LOGGER.warning(
                     "Door %d control timed out; recovering FlexC session (action=%d)",
@@ -527,7 +570,11 @@ class SpcFlexCZoneControlCoordinator(SpcFlexCCoordinator):
                     door_id,
                     action,
                 )
-                return
+                raise HomeAssistantError(
+                    f"The panel's reply to the door {door_id} command was lost; "
+                    "it is not known whether the door was released. Not sent "
+                    "again."
+                )
 
             if refreshed.mode == target_mode:
                 _LOGGER.info(

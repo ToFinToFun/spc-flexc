@@ -186,6 +186,16 @@ edit_user:
       example: "[1, 2]"
       selector:
         object:
+    add_profiles:
+      required: false
+      example: "[1, 2]"
+      selector:
+        object:
+    remove_profiles:
+      required: false
+      example: "[1, 2]"
+      selector:
+        object:
     valid_from:
       required: false
       selector:
@@ -302,6 +312,11 @@ assign_unknown_card:
           min: 1
           max: 100
           mode: box
+    last_presented_seconds:
+      required: true
+      example: "23/12/2026 16:46:19"
+      selector:
+        text:
 delete_user:
   fields:
     config_entry_id:
@@ -356,6 +371,16 @@ edit_user_profile:
       selector:
         text:
     areas:
+      required: false
+      example: "[1, 2]"
+      selector:
+        object:
+    add_areas:
+      required: false
+      example: "[1, 2]"
+      selector:
+        object:
+    remove_areas:
       required: false
       example: "[1, 2]"
       selector:
@@ -778,3 +803,29 @@ edit_zone:
             - "forced_set"
             - "auto_restore"
             - "no_bells"
+get_wireless:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: spc_flexc
+set_wireless_zone:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: spc_flexc
+    radio_id:
+      required: true
+      example: "2657488"
+      selector:
+        text:
+    zone_id:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 999
+          mode: box

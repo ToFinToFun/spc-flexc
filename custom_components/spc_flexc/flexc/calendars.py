@@ -18,7 +18,7 @@ it is treated as a one-minute event. ``24:00`` is the end of the day.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from xml.sax.saxutils import quoteattr
 
 from .flexml import (
@@ -80,6 +80,27 @@ def parse_periods(value: str) -> list[CalendarPeriod]:
     return periods
 
 
+def parse_periods_strict(value: str) -> list[CalendarPeriod] | None:
+    """Parse periods typed by a person; None when any of them is not valid.
+
+    Each period is ``HH:MM;HH:MM`` or ``HH:MM;--:--`` (no end). The start
+    is 00:00-23:59, the end after the start on the same day (24:00 =
+    midnight). Overnight periods are not accepted: not seen on a panel.
+    """
+    periods: list[CalendarPeriod] = []
+    for item in value.split():
+        start, sep, end = item.partition(";")
+        if not sep or not _valid_time(start) or start == "24:00":
+            return None
+        if end == NO_TIME:
+            periods.append(CalendarPeriod(start, None))
+            continue
+        if not _valid_time(end) or end <= start:
+            return None
+        periods.append(CalendarPeriod(start, end))
+    return periods
+
+
 def _valid_time(value: str) -> bool:
     if value == NO_TIME or len(value) != 5 or value[2] != ":":
         return False
@@ -92,19 +113,47 @@ def _valid_time(value: str) -> bool:
     )
 
 
+def _wall_time(day: date, value: str, timezone: tzinfo) -> datetime:
+    """Return ``HH:MM`` on ``day`` as an existing moment in ``timezone``.
+
+    A time skipped when the clocks go forward (02:30 in a 02:00-03:00 gap)
+    never occurs; it becomes the first minute after the gap, when a clock
+    shows a time at or after it. A time that occurs twice when the clocks go
+    back is the first occurrence.
+    """
+    if value == "24:00":
+        moment = datetime.combine(day + timedelta(days=1), time(0, 0), timezone)
+    else:
+        moment = datetime.combine(day, time(int(value[:2]), int(value[3:])), timezone)
+    wall = moment.replace(tzinfo=None)
+    # Gaps are at most a few hours; HH:MM times move a minute at a time.
+    for _ in range(24 * 60):
+        if moment.astimezone(UTC).astimezone(timezone).replace(tzinfo=None) == wall:
+            return moment
+        moment += timedelta(minutes=1)
+        wall = moment.replace(tzinfo=None)
+    return moment  # pragma: no cover - no time zone has a gap this long
+
+
 def period_times(
     day: date, period: CalendarPeriod, timezone: tzinfo
 ) -> tuple[datetime, datetime]:
-    """Return start and end datetimes of a period on ``day``."""
+    """Return start and end of a period on ``day``, the end after the start.
 
-    def at(value: str) -> datetime:
-        if value == "24:00":
-            return datetime.combine(day + timedelta(days=1), time(0, 0), timezone)
-        return datetime.combine(day, time(int(value[:2]), int(value[3:])), timezone)
-
-    start = at(period.start)
-    end = at(period.end) if period.end is not None else start + timedelta(minutes=1)
-    if end <= start:
+    The times are compared as moments (in UTC), so a period that crosses a
+    daylight saving change keeps its real length, and an end in a skipped
+    hour never comes before the start.
+    """
+    start = _wall_time(day, period.start, timezone)
+    if period.end is None:
+        return start, start + timedelta(minutes=1)
+    end = _wall_time(day, period.end, timezone)
+    if period.end < period.start and period.end != "24:00":
+        # An end before the start is read as the next day (an overnight
+        # period). Not seen on a panel; the safer reading than dropping it.
+        end = _wall_time(day + timedelta(days=1), period.end, timezone)
+    if end.astimezone(UTC) <= start.astimezone(UTC):
+        # Equal times, or both inside the hour skipped by the clock change.
         end = start + timedelta(minutes=1)
     return start, end
 

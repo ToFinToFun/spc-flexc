@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
 import os
 import re
 import secrets
+import time
 import zlib
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,6 +88,10 @@ class FlexCError(Exception):
 
 class FlexCConnectionError(FlexCError):
     """FlexC connection error."""
+
+
+class FlexCNotSent(FlexCConnectionError):
+    """The command never went out (no session or command context)."""
 
 
 class FlexCProtocolError(FlexCError):
@@ -228,6 +236,8 @@ class FlexCClient:
         self._event_callback: Callable[[dict[str, str]], None] | None = None
         self._session_ready_callback: Callable[[int], None] | None = None
         self._session_generation = 0
+        # Commands handed to the socket (a write may have reached the panel).
+        self.commands_written = 0
         self._session_identity: tuple[int, int, int] | None = None
         self._session_poll_identity_seen = False
         self._assigned_spt_account: int | None = None
@@ -331,6 +341,33 @@ class FlexCClient:
             self.host,
         )
 
+    async def _async_is_panel_address(self, peer_host: str) -> bool:
+        """Whether a connection comes from the configured panel.
+
+        Addresses are compared as addresses (an IPv4 address may arrive as
+        ``::ffff:a.b.c.d``, the setting may have spaces); a host name is
+        looked up.
+        """
+        try:
+            peer = ipaddress.ip_address(peer_host)
+        except ValueError:
+            return False
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+            peer = peer.ipv4_mapped
+        host = self.host.strip()
+        try:
+            expected = {ipaddress.ip_address(host)}
+        except ValueError:
+            try:
+                infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+            except OSError:
+                return False
+            expected = set()
+            for info in infos:
+                with suppress(ValueError):
+                    expected.add(ipaddress.ip_address(info[4][0]))
+        return peer in expected
+
     async def _handle_client(
         self,
         reader: asyncio.StreamReader,
@@ -340,7 +377,7 @@ class FlexCClient:
         peer = writer.get_extra_info("peername")
         peer_host = str(peer[0]) if peer else ""
 
-        if self.host and peer_host != self.host:
+        if self.host and not await self._async_is_panel_address(peer_host):
             _LOGGER.warning(
                 "Rejecting FlexC connection from unexpected host %s (expected %s)",
                 peer_host,
@@ -807,15 +844,24 @@ class FlexCClient:
 
         return self._encrypt_message(bytes(clear), plain)
 
-    async def _send_wire(self, wire: bytes) -> None:
+    async def _send_wire(self, wire: bytes, *, command: bool = False) -> None:
         """Send one FlexC wire frame."""
         writer = self._writer
 
         if writer is None or writer.is_closing():
-            raise FlexCConnectionError("No active FlexC TCP connection")
+            raise FlexCNotSent("No active FlexC TCP connection")
 
-        writer.write(wire)
-        await writer.drain()
+        if command:
+            # Counted once handed to the transport (nothing awaited between
+            # the check above and the write).
+            self.commands_written += 1
+        try:
+            writer.write(wire)
+            await writer.drain()
+        except OSError as err:
+            # The socket broke while sending: part of the frame may have gone
+            # out, so not FlexCNotSent.
+            raise FlexCConnectionError(f"FlexC TCP send failed: {err}") from err
 
     async def _handle_message(
         self,
@@ -1013,8 +1059,18 @@ class FlexCClient:
                 )
                 event_callback = self._event_callback
 
-                if event_callback is not None:
-                    event_callback(event)
+                if self._is_repeated_event(event):
+                    _LOGGER.debug("FlexC EVENT repeated by the panel; ignored")
+                elif event_callback is not None:
+                    try:
+                        event_callback(event)
+                    except Exception:
+                        # One event that cannot be handled must not end the
+                        # session (that would cut commands in flight).
+                        _LOGGER.exception(
+                            "FlexC EVENT EV_ID=%s could not be handled",
+                            _event_identifier("EV_ID"),
+                        )
 
             return
 
@@ -1277,7 +1333,12 @@ class FlexCClient:
         only when the command goes out, after any wait for the transport, for
         a command that carries the current time.
         """
-        await self.async_ensure_connected()
+        try:
+            await self.async_ensure_connected()
+        except FlexCNotSent:
+            raise
+        except FlexCConnectionError as err:
+            raise FlexCNotSent(str(err)) from err
 
         async with self._command_lock:
             # Wait for a fresh context only when connection or recovery has
@@ -1290,7 +1351,7 @@ class FlexCClient:
                     async with asyncio.timeout(COMMAND_TIMEOUT):
                         await self._context_event.wait()
                 except TimeoutError as err:
-                    raise FlexCConnectionError(
+                    raise FlexCNotSent(
                         "Timeout waiting for fresh FlexC POLL 0x20"
                     ) from err
                 finally:
@@ -1303,12 +1364,14 @@ class FlexCClient:
             context = self._command_context
 
             if context is None:
-                raise FlexCConnectionError(
-                    "No valid FlexC command context is available"
-                )
+                raise FlexCNotSent("No valid FlexC command context is available")
 
             if callable(command):
                 command = command()
+
+            # Built before any reply state is set: a command that cannot be
+            # encoded leaves no pending reply behind.
+            application = self._build_application_buffer(command)
 
             loop = asyncio.get_running_loop()
             pending: asyncio.Future[str] = loop.create_future()
@@ -1325,8 +1388,6 @@ class FlexCClient:
             command_generation = self._session_generation
             self._reset_reply_state()
 
-            application = self._build_application_buffer(command)
-
             self._rct_sequence = (int(context["rct_sequence"]) + 1) & 0xFFFFFFFF
 
             wire = self._build_outbound_data(
@@ -1337,7 +1398,7 @@ class FlexCClient:
 
             observed = self._observe_command(command)
             try:
-                await self._send_wire(wire)
+                await self._send_wire(wire, command=True)
                 trace.sent_at = loop.time()
                 trace.record("SENT", trace.sent_at)
 
@@ -1445,9 +1506,39 @@ class FlexCClient:
         return parse_user_config_name(response)
 
     @property
+    def connected(self) -> bool:
+        """Whether the panel's FlexC session is up."""
+        return self.__dict__.get("_connected", False)
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        was = self.__dict__.get("_connected", False)
+        self.__dict__["_connected"] = value
+        if value:
+            self.disconnected_at = None
+        elif was or self.__dict__.get("disconnected_at") is None:
+            # When the session went down (monotonic), for availability.
+            self.disconnected_at = time.monotonic()
+
+    @property
     def session_generation(self) -> int:
         """Number of the current SPC TCP session; it changes on every reconnect."""
         return self._session_generation
+
+    def _is_repeated_event(self, event: Mapping[str, Any]) -> bool:
+        """Whether the panel sent this event before (a resend, for example
+        after a lost acknowledgement). Only events with a sequence number
+        are compared, so two real events are never taken for one."""
+        if not event.get("EV_SEQ"):
+            return False
+        key = tuple(sorted((str(k), str(v)) for k, v in event.items()))
+        seen: deque[tuple[tuple[str, str], ...]] = self.__dict__.setdefault(
+            "_recent_events", deque(maxlen=64)
+        )
+        if key in seen:
+            return True
+        seen.append(key)
+        return False
 
     def set_event_callback(
         self,

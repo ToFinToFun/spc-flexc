@@ -18,6 +18,7 @@ export const SOURCES = [
   "src/spc-flexc-calendars.js",
   "src/spc-flexc-profiles.js",
   "src/spc-flexc-logs.js",
+  "src/spc-flexc-wireless.js",
   "src/spc-flexc-settings-text.js",
   "src/spc-flexc-system.js",
   "src/spc-flexc-zones.js",

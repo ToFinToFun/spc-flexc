@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -89,7 +90,13 @@ def _coordinator(replies: list[str], engineer_mode: bool = True) -> MagicMock:
     coordinator._engineer = {"username": "eng", "password": "pw", "last_used": 0}
     coordinator.engineer_credentials = MagicMock(return_value=("eng", "pw"))
     coordinator._async_save_config_locked = AsyncMock()
+    coordinator._async_write_locked = partial(
+        SpcFlexCCoordinator._async_write_locked, coordinator
+    )
     coordinator.async_request_refresh = AsyncMock()
+    coordinator.hass = MagicMock()
+    coordinator.hass.config_entries.async_reload = AsyncMock(return_value=True)
+    coordinator.entry = MagicMock(entry_id="e")
     return coordinator
 
 
@@ -103,6 +110,8 @@ async def test_edit_zone_reads_sends_whole_record_saves_and_checks() -> None:
     sent = [c.args[0] for c in coordinator.client.async_send_flexml.call_args_list]
     assert "CMD_EDIT_ZONE" in sent[1] and "eng" in sent[1]
     coordinator._async_save_config_locked.assert_awaited_once()
+    # Any saved zone change reads everything again, awaited.
+    coordinator.hass.config_entries.async_reload.assert_awaited_once()
 
     # Read back different: reported, never silent.
     coordinator = _coordinator([before, EMPTY, before])
@@ -160,3 +169,48 @@ async def test_edit_zone_failed_reload_does_not_fail_the_saved_change(
     result = await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, name="New name")
     assert result["NAME"] == "New name"
     assert "reloading the integration" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_edit_zone_type_reloads_the_integration() -> None:
+    before = RECORD.format(attrib="00000080", delay="49")
+    after = before.replace('TYPE="9"', 'TYPE="3"')
+    coordinator = _coordinator([before, EMPTY, after])
+    coordinator.hass = MagicMock()
+    coordinator.hass.config_entries.async_reload = AsyncMock(return_value=True)
+    coordinator.entry = MagicMock()
+    await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, zone_type=3)
+    # The zone entities take their device class from the type at setup.
+    coordinator.hass.config_entries.async_reload.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_edit_zone_saved_but_not_read_back_is_not_a_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    before = RECORD.format(attrib="00000080", delay="49")
+    coordinator = _coordinator([before, EMPTY, FlexCCommandTimeout("timeout")])
+    coordinator.hass = MagicMock()
+    coordinator.hass.config_entries.async_reload = AsyncMock(return_value=True)
+    coordinator.entry = MagicMock()
+    result = await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, name="New name")
+    assert result["NAME"] == "New name"
+    assert "could not be read back" in caplog.text
+    # The name was changed: reloaded although it could not be checked.
+    coordinator.hass.config_entries.async_reload.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_zone_change_time_known_before_its_own_reload() -> None:
+    before = RECORD.format(attrib="00000080", delay="49")
+    after = RECORD.format(attrib="00000080", delay="50")
+    coordinator = _coordinator([before, EMPTY, after])
+    coordinator.client.async_get_panel_summary = AsyncMock(
+        return_value={"TIME_SYSCFG": "15300023122026", "ENG_MODE": "1"}
+    )
+    await SpcFlexCCoordinator.async_edit_zone(coordinator, 40, techdelay=50)
+    changed = coordinator.state.panel.configuration_changed
+    assert (changed.hour, changed.minute) == (15, 30)
+    coordinator.hass.config_entries.async_reload.assert_awaited_once()

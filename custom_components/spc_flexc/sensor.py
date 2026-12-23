@@ -26,7 +26,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .capabilities import WORKS, capability_report
 from .const import CONF_WIRELESS_RADIO_IDS, DOMAIN, SPC_ZONE_TYPES, XBUS_MASK_BITS
-from .coordinator import SpcFlexCCoordinator
+from .coordinator import SpcFlexCCoordinator, panel_reachable
 from .entity_ids import with_spc_entity_ids
 from .flexc.device import (
     build_door_device_info,
@@ -432,7 +432,9 @@ class SpcUsersSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
     Home Assistant's history.
     """
 
-    _unrecorded_attributes = frozenset({"users", "pin_managed_numbers"})
+    _unrecorded_attributes = frozenset(
+        {"users", "pin_managed_numbers", "last_read", "stale"}
+    )
     _attr_has_entity_name = True
     _attr_translation_key = "users"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -454,6 +456,7 @@ class SpcUsersSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return {
+            **self.coordinator.configuration_freshness("users"),
             # User numbers whose PIN can be changed without the current PIN.
             "pin_managed_numbers": self.coordinator.pin_managed_numbers(),
             "users": [
@@ -484,6 +487,7 @@ class SpcUserProfilesSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
     _attr_translation_key = "user_profiles"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:account-key"
+    _unrecorded_attributes = frozenset({"profiles", "last_read", "stale"})
 
     def __init__(self, coordinator: SpcFlexCCoordinator) -> None:
         super().__init__(coordinator)
@@ -501,6 +505,7 @@ class SpcUserProfilesSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         return {
+            **self.coordinator.configuration_freshness("user_profiles"),
             "profiles": [
                 {
                     "profile_id": profile.profile_id,
@@ -515,7 +520,7 @@ class SpcUserProfilesSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
                     self.coordinator.data.user_profiles.values(),
                     key=lambda p: p.profile_id,
                 )
-            ]
+            ],
         }
 
 
@@ -563,6 +568,8 @@ class SpcWirelessSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._entry() is not None or self._zone_id() is not None
 
     @property
@@ -722,6 +729,8 @@ class SpcAtsActivePathSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntit
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.ats_id in self.coordinator.data.ats
 
     @property
@@ -760,6 +769,8 @@ class SpcAtpLastTxSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._atp() is not None
 
     @property
@@ -782,6 +793,8 @@ class SpcDoorSensorBase(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._door() is not None
 
     @property
@@ -911,6 +924,8 @@ class SpcZoneStatusSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.zone_id in self.coordinator.data.zones
 
     @property
@@ -952,6 +967,8 @@ class SpcUnknownCardsSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
 
     _attr_has_entity_name = True
     _attr_translation_key = "unknown_cards"
+    # Card numbers: only in the current state, never in the recorder.
+    _unrecorded_attributes = frozenset({"cards"})
     _attr_icon = "mdi:card-account-details-outline"
 
     def __init__(self, coordinator: SpcFlexCCoordinator) -> None:
@@ -978,6 +995,7 @@ class SpcUnknownCardsSensor(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity
                     else door_id,
                     "card_number": card.get("card_no"),
                     "last_presented": card.get("last_presented"),
+                    "last_presented_seconds": card.get("last_presented_seconds"),
                     "presented_count": card.get("presented_count"),
                 }
             )
@@ -1086,6 +1104,8 @@ class SpcXBusSensorBase(CoordinatorEntity[SpcFlexCCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.serial_number in self.coordinator.data.xbus_devices
 
 

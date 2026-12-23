@@ -126,6 +126,7 @@ class SpcActivityLog:
         self._store: Store[list[dict[str, Any]]] = Store(
             hass, 1, f"spc_flexc.activity.{entry_id}"
         )
+        self._save_pending = False
 
     async def async_load(self) -> None:
         """Load the saved entries (best effort) and drop old ones."""
@@ -149,6 +150,12 @@ class SpcActivityLog:
             if first >= cutoff:
                 break
             self._entries.popleft()
+
+    async def async_flush(self) -> None:
+        """Write a pending delayed save now (on unload)."""
+        if self._save_pending:
+            self._save_pending = False
+            await self._store.async_save(self._save_data())
 
     def _save_data(self) -> list[dict[str, Any]]:
         return list(self._entries)
@@ -175,6 +182,7 @@ class SpcActivityLog:
         }
         self._entries.append(entry)
         self._trim()
+        self._save_pending = True
         self._store.async_delay_save(self._save_data, SAVE_DELAY)
         if source != SOURCE_EVENT:
             # Panel events are already fired (and logged) as spc_flexc_event.

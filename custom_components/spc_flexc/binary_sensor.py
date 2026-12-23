@@ -20,7 +20,7 @@ from .const import (
     XBUS_TAMPER_INPUT_MASK,
     XBUS_TAMPER_ISOLATE_MASK,
 )
-from .coordinator import SpcFlexCCoordinator
+from .coordinator import SpcFlexCCoordinator, panel_reachable
 from .entity_ids import with_spc_entity_ids
 from .flexc.device import (
     build_door_device_info,
@@ -129,6 +129,8 @@ class SpcAtpFaultSensor(CoordinatorEntity[SpcFlexCCoordinator], BinarySensorEnti
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         ats = self.coordinator.data.ats.get(self.ats_id)
         return ats is not None and self.atp_id in ats.atps
 
@@ -275,6 +277,8 @@ class SpcZoneDiagnosticBinarySensor(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.zone_id in self.coordinator.data.zones
 
     @property
@@ -323,6 +327,8 @@ class SpcZoneBinarySensor(CoordinatorEntity[SpcFlexCCoordinator], BinarySensorEn
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.zone_id in self.coordinator.data.zones
 
     @property
@@ -459,6 +465,8 @@ class SpcXBusDeviceBinarySensor(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self.serial_number in self.coordinator.data.xbus_devices
 
     @property
@@ -516,6 +524,8 @@ class SpcSystemAlertSensor(CoordinatorEntity[SpcFlexCCoordinator], BinarySensorE
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._state() is not None
 
     @property
@@ -554,6 +564,8 @@ class SpcEthernetSensor(CoordinatorEntity[SpcFlexCCoordinator], BinarySensorEnti
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return bool(self.coordinator.data.ethernet)
 
     @property
@@ -594,6 +606,8 @@ class SpcDoorBinarySensorBase(
 
     @property
     def available(self) -> bool:
+        if not panel_reachable(self.coordinator):
+            return False
         return self._door() is not None
 
 

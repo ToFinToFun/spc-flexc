@@ -77,6 +77,21 @@ ETHERNET_COUNTER_MARGIN = 5.0
 WIRELESS_LOG_INTERVAL = 300.0
 # Wireless log STATUS values seen on an SPC4300 (web page wording).
 WIRELESS_STATUS = {0: "ok", 1: "tamper", 2: "alarm"}
+# SENSOR_ID that returns the logs of every detector the panel has heard, in
+# one reply (SPC4300 3.14.1, 2026-12-13). Read once at start and reload, which
+# is when detectors can have been added (installer mode reloads).
+WIRELESS_ALL_SENSORS = "0"
+# A detector not heard for this long is reported as silent, until its own log
+# tells how often it reports. Then the limit is WIRELESS_SILENT_FACTOR times
+# that interval (two missed reports), at least WIRELESS_SILENT_MIN. Seen on an
+# SPC4300: most detectors every 32 minutes, a new smoke detector every 7.
+WIRELESS_SILENT_AFTER = 3 * 3600
+WIRELESS_SILENT_FACTOR = 2.5
+WIRELESS_SILENT_MIN = 20 * 60
+# Weak signal (0-9): this low or lower in this many reports in a row. Single
+# low reports are normal.
+WIRELESS_WEAK_SIGNAL = 2
+WIRELESS_WEAK_REPORTS = 3
 
 # Validated on a real X-BUS keypad with an active tamper fault.
 # Bit 0x0002 identifies the physical tamper input and its inhibit/isolate state.
@@ -134,3 +149,12 @@ SPC_ZONE_TYPES: dict[int, str] = {
     29: "co",
     30: "entry_exit_2",
 }
+
+# Optional configuration reads (users, user profiles, calendars, intruder
+# configuration): wait this long after a failed read, and read each at least
+# this often in case a change moved none of the panel's change times.
+OPTIONAL_READ_RETRY_AFTER = 900
+OPTIONAL_READ_MAX_AGE = 86400
+# A round in which no detector gave a readable wireless log: ask again after
+# this long rather than every WIRELESS_LOG_INTERVAL.
+WIRELESS_UNREADABLE_RETRY = 3600

@@ -575,6 +575,9 @@
     "invalid_pin": {
       "message": "Ogiltig PIN-kod. Välj en annan kod."
     },
+    "pin_length_unknown": {
+      "message": "Centralens PIN-längd gick inte att läsa just nu, så koden skickades inte. Försök igen om en minut."
+    },
     "pin_length": {
       "message": "Centralen använder PIN-koder med {length} siffror. Ange en kod med {length} siffror."
     },
@@ -595,6 +598,24 @@
     },
     "current_pin_needed": {
       "message": "Ange den nuvarande koden för användare {user_id}, eller tillåt först kodbyte utan nuvarande kod för användaren."
+    },
+    "unknown_zone": {
+      "message": "Centralen har ingen sektion {zone_id}."
+    },
+    "unknown_calendar_exception": {
+      "message": "Centralen har inget kalenderundantag {exception_id}."
+    },
+    "no_free_calendar_exception": {
+      "message": "Centralen har inget ledigt nummer för kalenderundantag (1-255)."
+    },
+    "unsaved_change_pending": {
+      "message": "En avbruten ändring ligger fortfarande osparad i centralen, som går tillbaka till senast sparade inställningar inom ungefär en minut. Försök igen efter det."
+    },
+    "unknown_cards_changed": {
+      "message": "De okända korten har ändrats sedan de visades senast. Titta på listan igen och välj kortet på nytt."
+    },
+    "unknown_card_time_ambiguous": {
+      "message": "Två okända kort visades samma sekund och går inte att skilja åt. Visa kortet igen och välj det då."
     }
   },
   "options": {
@@ -810,6 +831,14 @@
         "custodian": {
           "name": "Ledsagare",
           "description": "Första person in och sista ut ur området."
+        },
+        "add_profiles": {
+          "name": "Lägg till profiler",
+          "description": "Profilnummer att lägga till de profiler användaren har i centralen nu, t.ex. [3]."
+        },
+        "remove_profiles": {
+          "name": "Ta bort profiler",
+          "description": "Profilnummer att ta bort från de profiler användaren har i centralen nu, t.ex. [2]."
         }
       }
     },
@@ -920,6 +949,14 @@
         "doors": {
           "name": "Dörrar",
           "description": "Dörrinställningar per dörrnummer (se exemplet); null tar bort dörren ur profilen. Värdenas betydelse är inte kartlagd än."
+        },
+        "add_areas": {
+          "name": "Lägg till områden",
+          "description": "Områdesnummer att lägga till de områden profilen har i centralen nu, t.ex. [3]."
+        },
+        "remove_areas": {
+          "name": "Ta bort områden",
+          "description": "Områdesnummer att ta bort från de områden profilen har i centralen nu, t.ex. [2]."
         }
       }
     },
@@ -1192,6 +1229,10 @@
         "card_index": {
           "name": "Okänt kort",
           "description": "Nummer i listan Okända kort (1 = nyast)."
+        },
+        "last_presented_seconds": {
+          "name": "Kortets tid",
+          "description": "Kortets tid på sekunden som sensorn Okända kort visar den (last_presented_seconds, till exempel 23/12/2026 16:46:19). Det kortet ges; finns det inte längre i centralens lista ändras inget och den nya listan visas."
         }
       }
     },
@@ -1296,6 +1337,34 @@
           "description": "Sektionsattribut att slå av."
         }
       }
+    },
+    "get_wireless": {
+      "name": "Läs trådlösa givare",
+      "description": "Ger alla trådlösa givare som centralen har hört, sektionen de är kopplade till, när de senast hördes, signal, batteri och deras problem, samt trådlösa sektioner utan givare.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Central",
+          "description": "SPC FlexC-central. Behövs bara om det finns flera."
+        }
+      }
+    },
+    "set_wireless_zone": {
+      "name": "Koppla trådlös givare till sektion",
+      "description": "Kopplar en givares radio-ID till sektionen den sitter på, så att den visas med sektionens namn. FlexC säger inte vilken sektion en givare sitter på. Lämna sektionen tom för att ta bort kopplingen. Integrationen laddas om.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Central",
+          "description": "SPC FlexC-central. Behövs bara om det finns flera."
+        },
+        "radio_id": {
+          "name": "Radio-ID",
+          "description": "Givarens radio-ID, som i den trådlösa loggen."
+        },
+        "zone_id": {
+          "name": "Sektion",
+          "description": "Sektionsnummer. Tom: inte kopplad till någon sektion."
+        }
+      }
     }
   },
   "selector": {
@@ -1315,6 +1384,32 @@
   "device": {
     "wireless_receiver": {
       "name": "Trådlös mottagare"
+    }
+  },
+  "issues": {
+    "wireless_missing": {
+      "title": "Trådlös givare hörs inte",
+      "description": "Centralen hör inte de här trådlösa givarna ({count}): {names}. Kontrollera batteriet eller lär in givaren på nytt."
+    },
+    "wireless_silent": {
+      "title": "Trådlös givare tyst",
+      "description": "De här trådlösa givarna ({count}) har slutat höra av sig: {names}. Kontrollera batteriet."
+    },
+    "wireless_tamper": {
+      "title": "Sabotage på trådlös givare",
+      "description": "De här trådlösa givarna ({count}) rapporterar sabotage: {names}. Locket sitter troligen inte i."
+    },
+    "wireless_battery": {
+      "title": "Batteri i trådlös givare",
+      "description": "De här trådlösa givarna ({count}) rapporterar batterifel: {names}."
+    },
+    "wireless_weak": {
+      "title": "Svag signal från trådlös givare",
+      "description": "De här trådlösa givarna ({count}) hörs knappt: {names}. Något kan stå i vägen, eller så är batteriet svagt."
+    },
+    "wireless_unlinked": {
+      "title": "Trådlös givare utan sektion",
+      "description": "FlexC säger inte vilken sektion en givare sitter på. Välj sektion för de här radio-ID:na ({count}) under fliken Trådlöst i SPC-panelen: {names}."
     }
   }
 }

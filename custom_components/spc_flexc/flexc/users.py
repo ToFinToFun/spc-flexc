@@ -462,6 +462,18 @@ def unknown_card_number(response: str, index: int) -> str:
     return check_card_number(elements[index - 1].get("CARD_NO", ""))
 
 
+def _presented_seconds(attrib: dict[str, str]) -> dict[str, str]:
+    """LAST_PRESENTED_TS14 (HHMMSSDDMMYYYY) as "DD/MM/YYYY HH:MM:SS"."""
+    raw = attrib.get("LAST_PRESENTED_TS14", "").strip()
+    if len(raw) != 14 or not raw.isdigit():
+        return {}
+    return {
+        "last_presented_seconds": (
+            f"{raw[6:8]}/{raw[8:10]}/{raw[10:14]} {raw[0:2]}:{raw[2:4]}:{raw[4:6]}"
+        )
+    }
+
+
 def parse_unknown_cards(response: str) -> list[dict[str, str]]:
     """Return the unknown-card records, newest first (PIN-like fields masked).
 
@@ -475,5 +487,6 @@ def parse_unknown_cards(response: str) -> list[dict[str, str]]:
             for key, value in attrib.items()
         }
         | {"index": str(number)}
+        | _presented_seconds(attrib)
         for number, attrib in enumerate(_unknown_card_elements(response), start=1)
     ]

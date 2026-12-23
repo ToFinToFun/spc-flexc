@@ -1,4 +1,4 @@
-const CARD_VERSION = "1.2.14";
+const CARD_VERSION = "1.2.17";
 
 class SpcFlexCCard extends HTMLElement {
   static getConfigElement() {
@@ -6931,6 +6931,23 @@ function spcSetLanguage(choice) {
   window.dispatchEvent(new CustomEvent("spc-flexc-language-changed"));
 }
 
+// Actions with PINs, card numbers or the engineer password: sent without a
+// service call, which Home Assistant would record with its data.
+const SPC_PRIVATE_SERVICES = new Set(["set_pin", "enable_pin_management", "add_user", "edit_user", "engineer_login"]);
+
+function spcCall(hass, service, data) {
+  if (SPC_PRIVATE_SERVICES.has(service)) {
+    return hass.callWS({ type: "spc_flexc/private_action", service, service_data: data });
+  }
+  return hass.callService("spc_flexc", service, data);
+}
+
+function spcSameSet(a, b) {
+  const x = [...new Set(a)].sort((m, n) => m - n);
+  const y = [...new Set(b)].sort((m, n) => m - n);
+  return x.join() === y.join();
+}
+
 function spcEl(tag, props = {}, children = []) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -7102,7 +7119,7 @@ class SpcFlexCBaseCard extends HTMLElement {
         });
         return result?.response ?? {};
       }
-      await this._hass.callService("spc_flexc", service, data);
+      await spcCall(this._hass, service, data);
       this._message = this._t("done");
       return true;
     } catch (err) {
@@ -7335,10 +7352,15 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
 
   _profileChecks(selected) {
     const box = spcEl("div", { className: "checks" });
-    for (const profile of this._profiles()) {
+    // The user's own profiles are always shown, also when the profile
+    // list could not be read: a box not shown would be saved as removed.
+    const known = this._profiles();
+    const ids = new Set(known.map((p) => p.profile_id));
+    const all = [...known, ...selected.filter((id) => !ids.has(id)).map((id) => ({ profile_id: id, name: "" }))];
+    for (const profile of all) {
       const input = spcEl("input", { type: "checkbox", value: String(profile.profile_id) });
       input.checked = selected.includes(profile.profile_id);
-      box.append(spcEl("label", {}, [input, `${profile.profile_id}: ${profile.name}`]));
+      box.append(spcEl("label", {}, [input, `${profile.profile_id}: ${profile.name || ""}`]));
     }
     return box;
   }
@@ -7428,11 +7450,22 @@ class SpcFlexCUsersCard extends SpcFlexCBaseCard {
       const data = { user_id: user.user_id };
       if (name.value.trim() && name.value.trim() !== user.name) data.name = name.value.trim();
       const chosen = this._checked(profiles);
-      if (chosen.join() !== (user.profiles || []).join()) data.profiles = chosen;
+      // Only what was ticked or unticked here: the user's other profiles
+      // stay as the panel has them when the change is made.
+      const had = user.profiles || [];
+      const added = chosen.filter((p) => !had.includes(p));
+      const removed = had.filter((p) => !chosen.includes(p));
+      if (added.length) data.add_profiles = added;
+      if (removed.length) data.remove_profiles = removed;
       if (!dates.limited.checked && user.valid_from) data.no_date_limit = true;
-      if (dates.limited.checked && (dates.start.value !== (user.valid_from || "") || dates.end.value !== (user.valid_until || ""))) {
+      if (dates.limited.checked && !user.valid_from) {
+        // A new validity period needs both dates.
         data.valid_from = dates.start.value;
         data.valid_until = dates.end.value;
+      } else if (dates.limited.checked) {
+        // Only the date changed here: the other is kept as the panel has it.
+        if (dates.start.value !== (user.valid_from || "")) data.valid_from = dates.start.value;
+        if (dates.end.value !== (user.valid_until || "")) data.valid_until = dates.end.value;
       }
       const number = card.input.value.trim() || "0";
       if (number !== (user.card_number || "0")) data.card_number = number;
@@ -7786,9 +7819,17 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
       this._field(this._t("times"), tabs, spcEl("div", { className: "note" }, [this._t("timesNote")]), days),
       spcEl("div", { className: "rowline" }, [
         spcEl("button", { className: "primary", disabled: this._busy, onclick: async () => {
+          // Only the days changed here: the others are kept as the panel
+          // has them when the change is made, not as shown in this form.
           const data = { calendar_id: id, week_type: week };
-          for (const day of SPC_CAL_DAYS) data[day] = spcTextToPeriods(inputs[day].value);
-          await this._call("set_calendar_week", data);
+          let changed = false;
+          for (const day of SPC_CAL_DAYS) {
+            if (inputs[day].value !== spcPeriodsToText(times[day])) {
+              data[day] = spcTextToPeriods(inputs[day].value);
+              changed = true;
+            }
+          }
+          if (changed) await this._call("set_calendar_week", data);
         } }, [this._t("saveWeek", { n: week })]),
         this._closeButton(),
       ]),
@@ -7839,7 +7880,12 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
     const end = spcEl("input", { type: "date", value: exception?.end || "" });
     const times = spcEl("input", { type: "text", value: spcPeriodsToText(exception?.times), placeholder: "06:00-23:00" });
     const checks = spcEl("div", { className: "checks" });
-    for (const calendar of this._calendars()) {
+    // The exception's own calendars are always shown, also when their
+    // entities are disabled: one not shown would be saved as removed.
+    const known = this._calendars();
+    const knownIds = new Set(known.map((c) => c.calendar_id));
+    const shown = [...known, ...(exception?.calendars || []).filter((cid) => !knownIds.has(cid)).map((cid) => ({ calendar_id: cid, calendar_name: "" }))];
+    for (const calendar of shown) {
       const input = spcEl("input", { type: "checkbox", value: String(calendar.calendar_id) });
       input.checked = (exception?.calendars || []).includes(calendar.calendar_id);
       checks.append(spcEl("label", {}, [input, `${calendar.calendar_id}: ${calendar.calendar_name || ""}`]));
@@ -7851,13 +7897,25 @@ class SpcFlexCCalendarsCard extends SpcFlexCBaseCard {
       this._field(this._t("calendarsIn"), checks),
     );
     const save = spcEl("button", { className: "primary", disabled: this._busy, onclick: async () => {
-      const data = {
-        name: name.value.trim(), start_date: start.value, end_date: end.value || start.value,
-        times: spcTextToPeriods(times.value),
-        calendars: [...checks.querySelectorAll("input:checked")].map((i) => Number(i.value)),
-      };
-      if (exception) data.exception_id = exception.exception_id;
-      if (await this._call(exception ? "edit_calendar_exception" : "add_calendar_exception", data)) this._close();
+      const chosen = [...checks.querySelectorAll("input:checked")].map((i) => Number(i.value));
+      if (!exception) {
+        const data = {
+          name: name.value.trim(), start_date: start.value, end_date: end.value || start.value,
+          times: spcTextToPeriods(times.value), calendars: chosen,
+        };
+        if (await this._call("add_calendar_exception", data)) this._close();
+        return;
+      }
+      // Only the fields changed here: the others are kept as the panel has
+      // them when the change is made, not as shown in this form.
+      const data = { exception_id: exception.exception_id };
+      if (name.value.trim() && name.value.trim() !== exception.name) data.name = name.value.trim();
+      if (start.value !== (exception.start || "")) data.start_date = start.value;
+      const endValue = end.value || start.value;
+      if (endValue !== (exception.end || "")) data.end_date = endValue;
+      if (times.value !== spcPeriodsToText(exception.times)) data.times = spcTextToPeriods(times.value);
+      if (!spcSameSet(chosen, exception.calendars || [])) data.calendars = chosen;
+      if (Object.keys(data).length === 1 || (await this._call("edit_calendar_exception", data))) this._close();
     } }, [this._t("save")]);
     form.append(spcEl("div", { className: "rowline" }, [save, this._closeButton()]));
     if (exception) {
@@ -7984,14 +8042,23 @@ class SpcFlexCProfilesCard extends SpcFlexCBaseCard {
     }
     const name = spcEl("input", { type: "text", maxLength: 16, value: profile?.name || "" });
     const areas = spcEl("div", { className: "checks" });
-    for (const area of this._areas()) {
+    // The profile's own areas and calendar are always shown, also when
+    // their entities are disabled: one not shown would be saved as removed.
+    const knownAreas = this._areas();
+    const areaIds = new Set(knownAreas.map((a) => a.area_id));
+    const allAreas = [...knownAreas, ...(profile?.areas || []).filter((id) => !areaIds.has(id)).map((id) => ({ area_id: id, area_name: "" }))];
+    for (const area of allAreas) {
       const input = spcEl("input", { type: "checkbox", value: String(area.area_id) });
       input.checked = (profile?.areas || []).includes(area.area_id);
       areas.append(spcEl("label", {}, [input, `${area.area_id}: ${area.area_name || ""}`]));
     }
     const calendar = spcEl("select");
     calendar.append(spcEl("option", { value: "0" }, [this._t("noCalendar")]));
-    for (const c of this._calendars()) {
+    const knownCalendars = this._calendars();
+    const allCalendars = profile?.calendar && !knownCalendars.some((c) => c.calendar_id === profile.calendar)
+      ? [...knownCalendars, { calendar_id: profile.calendar, calendar_name: "" }]
+      : knownCalendars;
+    for (const c of allCalendars) {
       const option = spcEl("option", { value: String(c.calendar_id) }, [`${c.calendar_id}: ${c.calendar_name || ""}`]);
       option.selected = c.calendar_id === profile?.calendar;
       calendar.append(option);
@@ -8021,7 +8088,13 @@ class SpcFlexCProfilesCard extends SpcFlexCBaseCard {
       }
       const data = { profile_id: profile.profile_id };
       if (name.value.trim() && name.value.trim() !== profile.name) data.name = name.value.trim();
-      if (chosen.join() !== (profile.areas || []).join()) data.areas = chosen;
+      // Only what was ticked or unticked here: the profile's other areas
+      // stay as the panel has them when the change is made.
+      const had = profile.areas || [];
+      const added = chosen.filter((a) => !had.includes(a));
+      const removed = had.filter((a) => !chosen.includes(a));
+      if (added.length) data.add_areas = added;
+      if (removed.length) data.remove_areas = removed;
       if (Number(calendar.value) !== profile.calendar) data.calendar = Number(calendar.value);
       if (Object.keys(data).length > 1 && (await this._call("edit_user_profile", data))) this._close();
     } }, [this._t("save")]);
@@ -8187,6 +8260,367 @@ spcDefineCard(
   SpcFlexCLogsCard,
   "SPC FlexC Logs",
   "The panel's logs like its web page: system, access (per door), zone, wireless and FlexC."
+);
+
+// The wireless detectors (Trådlöst): every detector the panel has heard,
+// the zone the owner linked it to, when it was last heard, signal, battery
+// and what is wrong. FlexC names a detector only by its radio ID, so an
+// administrator links each one to its zone here (set_wireless_zone). The
+// problems come from the integration (get_wireless), the same ones that are
+// raised as repair issues.
+
+const SPC_WIRELESS_TEXT = {
+  sv: {
+    title: "Trådlösa givare",
+    sub: "Öppen och stängd visas direkt. Senast hörd, signal och batteri läses var 5:e minut och gäller givarens senaste rapport. Nya givare söks när integrationen startar och laddas om, t.ex. efter installatörsläge.",
+    count: "{n} givare", ok: "{n} OK", unlinked_count: "{n} ej kopplad",
+    jam_on: "Radiostörning", jam_off: "Ingen radiostörning",
+    todo: "Att åtgärda", todo_note: "Samma varningar finns under Inställningar → Reparationer.",
+    headline: {
+      missing: "{name} – givaren hörs inte", silent: "{name} – givaren är tyst",
+      tamper: "{name} – sabotage", battery: "{name} – batterifel", weak: "{name} – svag signal", unlinked: "Ny givare hittad: {name}",
+    },
+    detail: {
+      missing: "Centralen hör inte givaren. Kontrollera batteriet eller lär in givaren på nytt.",
+      silent: "Inte hörd sedan {time}. Kontrollera batteriet.",
+      silent_interval: "Inte hörd sedan {time}, men brukar höra av sig minst var {minutes}:e minut. Kontrollera batteriet.",
+      tamper: "Givaren rapporterar sabotage. Locket sitter troligen inte i.",
+      battery: "Givaren rapporterar batterifel.",
+      weak: "Givaren hörs knappt, flera rapporter i rad. Något kan stå i vägen, eller så är batteriet svagt.",
+      unlinked: "Välj vilken sektion den sitter på i listan nedan.",
+    },
+    pill: { missing: "{n} hörs inte", silent: "{n} tyst", tamper: "{n} sabotage", battery: "{n} batterifel", weak: "{n} svag signal" },
+    list: "Givare", zone: "Sektion", last: "Senast hörd", signal: "Signal", battery: "Batteri", status: "Status",
+    choose: "Välj sektion …", no_zone: "Ingen sektion (ta bort kopplingen)",
+    wireless_zones: "Trådlösa sektioner", other_zones: "Övriga sektioner",
+    radio: "Radio-ID {id}", no_radio: "Ingen givare hörd", never: "aldrig", edit: "Ändra sektion",
+    state: { missing: "Hörs inte", silent: "Tyst", tamper: "Sabotage", battery: "Batterifel", weak: "Svag signal", ok: "OK", alarm: "Aktiv", none: "–" },
+    input: { closed: "Stängd", open: "Öppen" }, fire: { closed: "OK", open: "Aktiv" },
+    battery_ok: "OK", battery_bad: "Fel",
+    admin_note: "✎ och sektionsvalet syns bara för administratörer. Sektionsnamnet hämtas från centralen; byter du namn där byts det här också.",
+    saving: "Sparat. Integrationen laddas om, listan uppdateras om en stund.",
+    empty: "Centralen har inga trådlösa givare.", loading: "Läser …", not_read: "Givarnas loggar är inte lästa ännu.",
+  },
+  en: {
+    title: "Wireless detectors",
+    sub: "Open and closed are shown at once. Last heard, signal and battery are read every 5 minutes and are from the detector's latest report. New detectors are looked for when the integration starts and reloads, e.g. after installer mode.",
+    count: "{n} detectors", ok: "{n} OK", unlinked_count: "{n} not linked",
+    jam_on: "RF jamming", jam_off: "No RF jamming",
+    todo: "To fix", todo_note: "The same warnings are in Settings → Repairs.",
+    headline: {
+      missing: "{name} – detector not heard", silent: "{name} – detector silent",
+      tamper: "{name} – tamper", battery: "{name} – battery fault", weak: "{name} – weak signal", unlinked: "New detector found: {name}",
+    },
+    detail: {
+      missing: "The panel does not hear the detector. Check the battery, or enrol the detector again.",
+      silent: "Not heard since {time}. Check the battery.",
+      silent_interval: "Not heard since {time}, but usually reports at least every {minutes} minutes. Check the battery.",
+      tamper: "The detector reports tamper. The cover is probably not closed.",
+      battery: "The detector reports a battery fault.",
+      weak: "The detector is barely heard, several reports in a row. Something may be in the way, or the battery is low.",
+      unlinked: "Choose the zone it is on in the list below.",
+    },
+    pill: { missing: "{n} not heard", silent: "{n} silent", tamper: "{n} tamper", battery: "{n} battery", weak: "{n} weak signal" },
+    list: "Detectors", zone: "Zone", last: "Last heard", signal: "Signal", battery: "Battery", status: "Status",
+    choose: "Choose zone …", no_zone: "No zone (unlink)",
+    wireless_zones: "Wireless zones", other_zones: "Other zones",
+    radio: "Radio ID {id}", no_radio: "No detector heard", never: "never", edit: "Change zone",
+    state: { missing: "Not heard", silent: "Silent", tamper: "Tamper", battery: "Battery", weak: "Weak signal", ok: "OK", alarm: "Active", none: "–" },
+    input: { closed: "Closed", open: "Open" }, fire: { closed: "OK", open: "Active" },
+    battery_ok: "OK", battery_bad: "Fault",
+    admin_note: "✎ and the zone choice are shown to administrators only. Zone names come from the panel.",
+    saving: "Saved. The integration reloads; the list updates in a moment.",
+    empty: "The panel has no wireless detectors.", loading: "Reading …", not_read: "The detector logs have not been read yet.",
+  },
+};
+const SPC_WIRELESS_PROBLEMS = ["missing", "silent", "tamper", "battery", "weak", "unlinked"];
+const SPC_WIRELESS_COLOURS = {
+  missing: "var(--error-color, #db4437)", silent: "var(--warning-color, #ffa600)",
+  tamper: "var(--warning-color, #ffa600)", battery: "var(--warning-color, #ffa600)",
+  weak: "var(--warning-color, #ffa600)", unlinked: "var(--info-color, #039be5)", ok: "var(--success-color, #43a047)",
+};
+
+// Whether the panel has wireless detectors or zones (shows the tab).
+function spcHasWireless(hass) {
+  const states = hass?.states || {};
+  return Object.keys(states).some((id) => {
+    const attributes = states[id].attributes || {};
+    return (id.startsWith("sensor.") && attributes.radio_id !== undefined)
+      || (id.startsWith("binary_sensor.") && attributes.input_known_from === "assumed wireless");
+  });
+}
+
+class SpcFlexCWirelessCard extends SpcFlexCBaseCard {
+  static get texts() {
+    return SPC_WIRELESS_TEXT;
+  }
+
+  style_extra() {
+    return `
+      .sub { color: var(--secondary-text-color); font-size: 0.85em; margin-bottom: 10px; }
+      .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+      .pill { border: 1px solid var(--divider-color); border-radius: 14px; padding: 2px 10px; font-size: 0.9em; }
+      .alert { display: flex; gap: 10px; padding: 8px 12px; margin: 6px 0; border-radius: 8px;
+        border-left: 4px solid; background: var(--secondary-background-color); }
+      .alert b { display: block; font-weight: 500; }
+      .alert small { color: var(--secondary-text-color); }
+      h3 { font-size: 1.05em; font-weight: 500; margin: 14px 0 4px; }
+      .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+      .zone-name { font-weight: 500; }
+      .rid { color: var(--secondary-text-color); font-size: 0.85em; }
+      .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; margin-right: 4px; vertical-align: middle; }
+      .bars i { width: 4px; background: var(--divider-color); border-radius: 1px; }
+      .bars i.f { background: var(--success-color, #43a047); }
+      button.pen { border: none; background: none; padding: 0 4px; color: var(--secondary-text-color); }
+      td.old { opacity: 0.4; }
+      tr.new td { background: var(--secondary-background-color); }
+    `;
+  }
+
+  set hass(hass) {
+    super.hass = hass;
+    // Read again when a detector or the receiver changes, at most every 10 s.
+    const key = this.watched().map((id) => hass.states[id]?.last_updated || "").join("|");
+    if (key !== this._loadedKey && Date.now() - (this._loadedAt || 0) > 10000) {
+      this._loadedKey = key;
+      this._load();
+    }
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  watched() {
+    const states = this._hass?.states || {};
+    const zones = new Set((this._data?.detectors || []).map((d) => d.zone_entity));
+    return Object.keys(states).filter((id) => {
+      const attributes = states[id].attributes || {};
+      return zones.has(id) || attributes.radio_id !== undefined || attributes.input_known_from === "assumed wireless";
+    });
+  }
+
+  async _load() {
+    if (this._loading || !this._hass) return;
+    this._loading = true;
+    this._loadedAt = Date.now();
+    try {
+      const data = this._config?.config_entry_id ? { config_entry_id: this._config.config_entry_id } : {};
+      const result = await this._hass.callWS({
+        type: "call_service", domain: "spc_flexc", service: "get_wireless",
+        service_data: data, return_response: true,
+      });
+      this._data = result?.response || null;
+      this._loadError = "";
+    } catch (err) {
+      this._loadError = String(err?.message || err);
+    } finally {
+      this._loading = false;
+      this._render();
+    }
+  }
+
+  _name(item) {
+    if (item.zone_name) return `${item.zone_id} ${item.zone_name}`;
+    if (item.zone_id) return String(item.zone_id);
+    return String(item.radio_id);
+  }
+
+  _time(value) {
+    if (!value) return this._t("never");
+    const time = new Date(value);
+    if (Number.isNaN(time.getTime())) return String(value);
+    const locale = this._lang === "sv" ? "sv-SE" : "en-GB";
+    const clock = time.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+    if (time.toDateString() === new Date().toDateString()) return clock;
+    return `${time.toLocaleDateString(locale, { day: "numeric", month: "short" })} ${clock}`;
+  }
+
+  _bars(signal) {
+    if (signal === null || signal === undefined) return this._t("state").none;
+    const filled = signal >= 8 ? 4 : signal >= 6 ? 3 : signal >= 4 ? 2 : signal >= 1 ? 1 : 0;
+    const bars = spcEl("span", { className: "bars" });
+    [4, 7, 10, 14].forEach((height, index) => {
+      bars.append(spcEl("i", { className: index < filled ? "f" : "", style: `height:${height}px` }));
+    });
+    return spcEl("span", {}, [bars, String(signal)]);
+  }
+
+  // Not heard any more: its latest report says nothing about now.
+  _gone(item) {
+    return Boolean(item.problems?.some((p) => p === "missing" || p === "silent"));
+  }
+
+  // Open or closed, from the zone's own status sensor (updated at once).
+  _input(item) {
+    const input = this._hass?.states?.[item.zone_entity]?.attributes?.input;
+    return this._gone(item) ? "" : this._t(item.zone_fire ? "fire" : "input")[input] || "";
+  }
+
+  // The worst problem decides the colour and the status text.
+  _look(item) {
+    const problem = SPC_WIRELESS_PROBLEMS.find((p) => p !== "unlinked" && item.problems?.includes(p));
+    if (problem) return { colour: SPC_WIRELESS_COLOURS[problem], text: this._t("state")[problem] };
+    if (item.radio_id === undefined) return { colour: "var(--disabled-text-color, #888)", text: this._t("state").none };
+    const text = this._input(item) || this._t("state")[item.status_text] || this._t("state").none;
+    return { colour: item.problems?.includes("unlinked") ? SPC_WIRELESS_COLOURS.unlinked : SPC_WIRELESS_COLOURS.ok, text };
+  }
+
+  body(card) {
+    const data = this._data;
+    if (this._loadError) card.append(spcEl("div", { className: "error" }, [this._loadError]));
+    if (!data) {
+      card.append(spcEl("div", { className: "note" }, [this._t("loading")]));
+      return;
+    }
+    const detectors = data.detectors || [];
+    const without = data.zones_without_detector || [];
+    card.append(spcEl("div", { className: "sub" }, [this._t("sub")]));
+    if (!detectors.length && !without.length) {
+      card.append(spcEl("div", { className: "note" }, [this._t("empty")]));
+      return;
+    }
+    if (!data.logs_read) card.append(spcEl("div", { className: "note" }, [this._t("not_read")]));
+    card.append(this._pills(data, detectors, without));
+    const alerts = this._alerts(data, [...detectors, ...without]);
+    if (alerts) card.append(alerts);
+    card.append(spcEl("h3", {}, [this._t("list")]), this._table(data, detectors, without));
+    if (this._hass?.user?.is_admin) card.append(spcEl("div", { className: "note" }, [this._t("admin_note")]));
+  }
+
+  _pills(data, detectors, without) {
+    const pills = spcEl("div", { className: "pills" });
+    const pill = (text, colour) => pills.append(spcEl("span", { className: "pill", style: colour ? `color:${colour}` : "" }, [text]));
+    pill(this._t("count", { n: detectors.length }));
+    const healthy = detectors.filter((d) => !d.problems.some((p) => p !== "unlinked")).length;
+    pill(this._t("ok", { n: healthy }), SPC_WIRELESS_COLOURS.ok);
+    for (const problem of ["missing", "silent", "tamper", "battery", "weak"]) {
+      const n = [...detectors, ...without].filter((d) => d.problems.includes(problem)).length;
+      if (n) pill(this._t("pill")[problem].replace("{n}", n), SPC_WIRELESS_COLOURS[problem]);
+    }
+    const unlinked = detectors.filter((d) => d.problems.includes("unlinked")).length;
+    if (unlinked) pill(this._t("unlinked_count", { n: unlinked }), SPC_WIRELESS_COLOURS.unlinked);
+    if (data.rf_jamming !== null && data.rf_jamming !== undefined) {
+      pill(this._t(data.rf_jamming ? "jam_on" : "jam_off"), data.rf_jamming ? SPC_WIRELESS_COLOURS.missing : SPC_WIRELESS_COLOURS.ok);
+    }
+    return pills;
+  }
+
+  _alerts(data, items) {
+    const list = [];
+    for (const problem of SPC_WIRELESS_PROBLEMS) {
+      for (const item of items) {
+        if (!item.problems?.includes(problem)) continue;
+        const detail = problem === "silent" && item.report_interval ? "silent_interval" : problem;
+        const minutes = String(Math.round((item.report_interval || 0) / 60));
+        list.push(spcEl("div", { className: "alert", style: `border-color:${SPC_WIRELESS_COLOURS[problem]}` }, [
+          spcEl("div", {}, [
+            spcEl("b", {}, [this._t("headline")[problem].replace("{name}", this._name(item))]),
+            spcEl("small", {}, [this._t("detail")[detail].replace("{time}", this._time(item.last_seen)).replace("{minutes}", minutes)]),
+          ]),
+        ]));
+      }
+    }
+    if (!list.length) return null;
+    return spcEl("div", {}, [
+      spcEl("h3", {}, [this._t("todo")]),
+      spcEl("div", { className: "note" }, [this._t("todo_note")]),
+      ...list,
+    ]);
+  }
+
+  _zoneSelect(data, detector) {
+    const select = spcEl("select", { disabled: this._busy });
+    select.append(spcEl("option", { value: "" }, [detector.zone_id ? this._t("no_zone") : this._t("choose")]));
+    const wireless = new Set((data.zones || []).map((z) => z.zone_id));
+    const groups = [
+      [this._t("wireless_zones"), (data.zones || [])],
+      [this._t("other_zones"), (data.all_zones || []).filter((z) => !wireless.has(z.zone_id))],
+    ];
+    for (const [label, zones] of groups) {
+      if (!zones.length) continue;
+      const group = spcEl("optgroup", { label });
+      for (const zone of zones) {
+        const option = spcEl("option", { value: String(zone.zone_id) }, [`${zone.zone_id} ${zone.zone_name || ""}`]);
+        option.selected = zone.zone_id === detector.zone_id;
+        group.append(option);
+      }
+      select.append(group);
+    }
+    select.addEventListener("change", async () => {
+      const service = { radio_id: String(detector.radio_id) };
+      if (select.value) service.zone_id = Number(select.value);
+      if (this._config?.config_entry_id) service.config_entry_id = this._config.config_entry_id;
+      this._editing = null;
+      if (await this._call("set_wireless_zone", service)) {
+        this._message = this._t("saving");
+        this._render();
+        // The integration reloads: read again once it is back.
+        for (const delay of [8000, 20000]) {
+          setTimeout(() => { this._loadedAt = 0; this._load(); }, delay);
+        }
+      }
+    });
+    return select;
+  }
+
+  _table(data, detectors, without) {
+    const admin = Boolean(this._hass?.user?.is_admin);
+    const table = spcEl("table", {}, [spcEl("tr", {}, [
+      spcEl("th", {}, [this._t("zone")]), spcEl("th", {}, [this._t("last")]), spcEl("th", {}, [this._t("signal")]),
+      spcEl("th", {}, [this._t("battery")]), spcEl("th", {}, [this._t("status")]),
+    ])]);
+    for (const detector of detectors) {
+      const state = this._look(detector);
+      const unlinked = !detector.zone_id;
+      const zone = spcEl("td", {}, [spcEl("span", { className: "dot", style: `background:${state.colour}` })]);
+      if (admin && (unlinked || this._editing === detector.radio_id)) {
+        zone.append(this._zoneSelect(data, detector));
+      } else {
+        zone.append(spcEl("span", { className: "zone-name" }, [unlinked ? this._t("choose") : this._name(detector)]));
+        if (admin) {
+          zone.append(spcEl("button", { className: "pen", title: this._t("edit"), onclick: () => {
+            this._editing = detector.radio_id;
+            this._render();
+          } }, ["✎"]));
+        }
+      }
+      zone.append(spcEl("div", { className: "rid" }, [this._t("radio", { id: detector.radio_id })]));
+      const battery = detector.battery === null || detector.battery === undefined ? this._t("state").none
+        : detector.battery === 0 ? this._t("battery_ok") : this._t("battery_bad");
+      const last = spcEl("td", {}, [this._time(detector.last_seen)]);
+      if (this._gone(detector)) last.style.color = state.colour;
+      const old = this._gone(detector) ? "old" : "";
+      const input = this._input(detector);
+      table.append(spcEl("tr", { className: unlinked ? "new" : "" }, [
+        zone, last, spcEl("td", { className: old }, [this._bars(detector.signal)]), spcEl("td", { className: old }, [battery]),
+        spcEl("td", { style: `color:${state.colour}` }, [state.text, input && input !== state.text
+          ? spcEl("div", { className: "rid" }, [input]) : ""]),
+      ]));
+    }
+    for (const zone of without) {
+      const missing = zone.problems.includes("missing");
+      const colour = missing ? SPC_WIRELESS_COLOURS.missing : "var(--disabled-text-color, #888)";
+      table.append(spcEl("tr", {}, [
+        spcEl("td", {}, [
+          spcEl("span", { className: "dot", style: `background:${colour}` }),
+          spcEl("span", { className: "zone-name" }, [this._name(zone)]),
+          spcEl("div", { className: "rid" }, [this._t("no_radio")]),
+        ]),
+        spcEl("td", { style: missing ? `color:${colour}` : "" }, [this._t("never")]),
+        spcEl("td", {}, [this._t("state").none]), spcEl("td", {}, [this._t("state").none]),
+        spcEl("td", { style: `color:${colour}` }, [missing ? this._t("state").missing : this._t("state").none]),
+      ]));
+    }
+    return table;
+  }
+}
+
+spcDefineCard(
+  "spc-flexc-wireless-card",
+  SpcFlexCWirelessCard,
+  "SPC FlexC Wireless",
+  "The panel's wireless detectors: zone, last heard, signal, battery and problems; administrators link detectors to zones."
 );
 
 // The panel's system settings (READ_INTRUDER_CFG, decoded by the
@@ -9137,6 +9571,7 @@ const SPC_APP_TABS = [
     ["spc-flexc-zones-card", { compact: true }],
   ] },
   { key: "zones", sv: "Sektioner", en: "Zones", cards: [["spc-flexc-zones-card", { title: " " }]] },
+  { key: "wireless", sv: "Trådlöst", en: "Wireless", cards: [["spc-flexc-wireless-card", {}]], shown: spcHasWireless },
   { key: "users", sv: "Användare", en: "Users", cards: [
     ["spc-flexc-users-card", {}],
     ["spc-flexc-profiles-card", {}],
@@ -9222,7 +9657,7 @@ class SpcFlexCApp extends HTMLElement {
     this._engineerBusy = true;
     this._renderEngineer();
     try {
-      await this._hass.callService("spc_flexc", service, data);
+      await spcCall(this._hass, service, data);
       return true;
     } catch (err) {
       this._engineerError = String(err?.message || err);
@@ -9393,6 +9828,7 @@ class SpcFlexCApp extends HTMLElement {
     tabs.className = "tabs";
     const active = this._tab();
     for (const tab of SPC_APP_TABS) {
+      if (tab.shown && !tab.shown(this._hass) && tab.key !== active.key) continue;
       const button = document.createElement("button");
       button.textContent = tab[this._lang] || tab.en;
       button.className = tab.key === active.key ? "on" : "";

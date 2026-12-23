@@ -483,3 +483,54 @@ async def test_orphan_area_device_cleanup_keeps_device_with_entities() -> None:
         assert await async_setup_entry(hass, entry)
         coordinator.async_add_listener.call_args.args[0]()
         device_registry.async_remove_device.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_removing_the_integration_deletes_what_it_kept() -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from custom_components.spc_flexc import async_remove_entry
+
+    hass = MagicMock()
+    hass.data = {"spc_flexc_engineer_sessions": {"abc": {"password": "x"}, "o": {}}}
+    entry = MagicMock(entry_id="abc")
+    removed = []
+
+    def store(_hass, _version, key):
+        mock = MagicMock()
+        mock.async_remove = AsyncMock(side_effect=lambda: removed.append(key))
+        return mock
+
+    with patch("custom_components.spc_flexc.Store", side_effect=store):
+        await async_remove_entry(hass, entry)
+    assert "spc_flexc.pin_keys.abc" in removed
+    assert "spc_flexc.activity.abc" in removed
+    assert hass.data["spc_flexc_engineer_sessions"] == {"o": {}}
+
+
+def test_unknown_card_numbers_stay_out_of_the_recorder() -> None:
+    from custom_components.spc_flexc.sensor import SpcUnknownCardsSensor
+
+    assert "cards" in SpcUnknownCardsSensor._unrecorded_attributes
+
+
+@pytest.mark.asyncio
+async def test_unload_writes_pending_saves_so_none_fires_after_removal() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.spc_flexc.coordinator import (
+        SpcFlexCCoordinator,
+        _delay_save,
+    )
+
+    owner = MagicMock(spec=SpcFlexCCoordinator)
+    owner.activity = MagicMock()
+    owner.activity.async_flush = AsyncMock()
+    store = MagicMock()
+    store.async_save = AsyncMock()
+    _delay_save(owner, store, lambda: {"7": {"key": "x"}}, 1)
+    store.async_delay_save.assert_called_once()
+    await SpcFlexCCoordinator._async_flush_saves(owner)
+    # async_save also cancels the pending delayed save of that Store.
+    store.async_save.assert_awaited_once_with({"7": {"key": "x"}})
+    owner.activity.async_flush.assert_awaited_once()

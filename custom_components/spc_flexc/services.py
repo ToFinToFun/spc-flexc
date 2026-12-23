@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
+from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import (
     HomeAssistant,
@@ -17,15 +17,17 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import CONF_WIRELESS_RADIO_IDS, CONF_WIRELESS_ZONES, DOMAIN
 from .coordinator import RefusedValueError
-from .flexc.calendars import DAYS, SpcCalendarException, parse_periods
+from .flexc.calendars import DAYS, SpcCalendarException, parse_periods_strict
 from .flexc.connection import FlexCError
 from .flexc.flexml import FlexMLError, FlexMLReplyError
 from .flexc.logs import LOG_KINDS
-from .flexc.users import CARD_FLAGS, spc_date, validity_dates
+from .flexc.users import CARD_FLAGS, validity_dates
 from .flexc.zone_config import (
     KEYARM_FUNCTIONS,
     ZONE_ATTRIBUTES,
@@ -65,6 +67,8 @@ SERVICE_ENGINEER_LOGOUT = "engineer_logout"
 SERVICE_SET_ENGINEER_MODE = "set_engineer_mode"
 SERVICE_GET_ZONE_CONFIG = "get_zone_config"
 SERVICE_EDIT_ZONE = "edit_zone"
+SERVICE_GET_WIRELESS = "get_wireless"
+SERVICE_SET_WIRELESS_ZONE = "set_wireless_zone"
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_LOG = "log"
@@ -205,6 +209,10 @@ EDIT_USER_SCHEMA = vol.Schema(
         vol.Required("user_id"): vol.All(vol.Coerce(int), vol.Range(min=1, max=9999)),
         vol.Optional("name"): vol.All(cv.string, vol.Length(min=1, max=16)),
         vol.Optional("profiles"): _PROFILES,
+        # Changes to the profiles the user has on the panel when the change
+        # is made (not a whole list read earlier).
+        vol.Optional("add_profiles"): _PROFILES,
+        vol.Optional("remove_profiles"): _PROFILES,
         vol.Optional("valid_from"): cv.date,
         vol.Optional("valid_until"): cv.date,
         vol.Optional("no_date_limit"): cv.boolean,
@@ -219,6 +227,12 @@ ASSIGN_UNKNOWN_CARD_SCHEMA = vol.Schema(
         vol.Required("user_id"): vol.All(vol.Coerce(int), vol.Range(min=1, max=9999)),
         vol.Optional("card_index", default=1): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=100)
+        ),
+        # The card's time to the second as the sensor shows it (or the
+        # panel's raw ts14); a time to the minute cannot name one card.
+        vol.Required("last_presented_seconds"): vol.All(
+            cv.string,
+            vol.Match(r"^\s*(\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}|\d{14})\s*$"),
         ),
     }
 )
@@ -249,30 +263,24 @@ async def _async_user_command(hass: HomeAssistant, call: ServiceCall) -> None:
     data = call.data
     try:
         if call.service == SERVICE_EDIT_USER:
-            start_date = end_date = None
-            if data.get("no_date_limit"):
-                start_date, end_date = "0", "0"
-            elif "valid_from" in data or "valid_until" in data:
-                user = coordinator.data.users.get(data["user_id"])
-                start_date, end_date = validity_dates(
-                    data.get("valid_from")
-                    or spc_date(getattr(user, "start_date", None)),
-                    data.get("valid_until")
-                    or spc_date(getattr(user, "end_date", None)),
-                )
+            # A date not given is taken from the record the coordinator
+            # reads just before the change (not from the copy in HA).
             await coordinator.async_edit_user(
                 data["user_id"],
                 name=data.get("name"),
                 profiles=data.get("profiles"),
-                start_date=start_date,
-                end_date=end_date,
+                add_profiles=data.get("add_profiles"),
+                remove_profiles=data.get("remove_profiles"),
+                no_date_limit=bool(data.get("no_date_limit")),
+                valid_from=data.get("valid_from"),
+                valid_until=data.get("valid_until"),
                 card_number=data.get("card_number"),
                 card_options={k: data[k] for k in CARD_FLAGS if k in data} or None,
                 language=data.get("language"),
             )
         elif call.service == SERVICE_ASSIGN_UNKNOWN_CARD:
             await coordinator.async_assign_unknown_card(
-                data["user_id"], data["card_index"]
+                data["user_id"], data["card_index"], data["last_presented_seconds"]
             )
         elif call.service == SERVICE_ADD_USER:
             start_date, end_date = validity_dates(
@@ -453,6 +461,8 @@ async def _async_zone_config(hass: HomeAssistant, call: ServiceCall) -> ServiceR
                 attributes_on=data.get("attributes_on"),
                 attributes_off=data.get("attributes_off"),
             )
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:
@@ -490,6 +500,10 @@ EDIT_USER_PROFILE_SCHEMA = vol.Schema(
         vol.Required("profile_id"): _PROFILE_ID,
         vol.Optional("name"): vol.All(cv.string, vol.Length(min=1, max=16)),
         vol.Optional("areas"): _AREAS,
+        # Changes to the areas the profile has on the panel when the change
+        # is made (not a whole list read earlier).
+        vol.Optional("add_areas"): _AREAS,
+        vol.Optional("remove_areas"): _AREAS,
         vol.Optional("calendar"): _CALENDAR,
         # {door_id: value}; null removes the door's setting from the profile.
         vol.Optional("doors"): {
@@ -526,6 +540,8 @@ async def _async_user_profile_command(hass: HomeAssistant, call: ServiceCall) ->
                 data["profile_id"],
                 name=data.get("name"),
                 areas=data.get("areas"),
+                add_areas=data.get("add_areas"),
+                remove_areas=data.get("remove_areas"),
                 calendar=data.get("calendar"),
                 doors=data.get("doors"),
             )
@@ -535,6 +551,8 @@ async def _async_user_profile_command(hass: HomeAssistant, call: ServiceCall) ->
             )
         else:
             await coordinator.async_delete_user_profile(data["profile_id"])
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:
@@ -591,15 +609,7 @@ async def _async_calendar_add_delete(hass: HomeAssistant, call: ServiceCall) -> 
         if call.service == SERVICE_ADD_CALENDAR:
             week1 = {}
             for day in DAYS:
-                value = data.get(day.lower(), "")
-                periods = parse_periods(value)
-                if len(periods) != len(value.split()):
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="invalid_calendar_times",
-                        translation_placeholders={"day": day.lower(), "value": value},
-                    )
-                week1[day] = periods
+                week1[day] = _periods(data.get(day.lower(), ""), day.lower())
             week_types = data["week_types"]
             week_types = week_types + "1" * (53 - len(week_types))
             await coordinator.async_add_calendar(
@@ -607,6 +617,8 @@ async def _async_calendar_add_delete(hass: HomeAssistant, call: ServiceCall) -> 
             )
         else:
             await coordinator.async_delete_calendar(data["calendar_id"])
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:
@@ -653,58 +665,59 @@ DELETE_CALENDAR_EXCEPTION_SCHEMA = vol.Schema(
 )
 
 
-def _exception_periods(value: str) -> tuple[Any, ...]:
-    periods = parse_periods(value)
-    if len(periods) != len(value.split()):
+def _periods(value: str, day: str) -> list[Any]:
+    """Typed periods, or a validation error naming the day."""
+    periods = parse_periods_strict(value)
+    if periods is None:
         raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key="invalid_calendar_times",
-            translation_placeholders={"day": "times", "value": value},
+            translation_placeholders={"day": day, "value": value},
         )
-    return tuple(periods)
+    return periods
+
+
+def _exception_periods(value: str) -> tuple[Any, ...]:
+    return tuple(_periods(value, "times"))
 
 
 async def _async_calendar_exception(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Add, change or delete a calendar exception day."""
+    """Add, change or delete a calendar exception day.
+
+    Starts from what the panel has now (read just before the change).
+    """
     coordinator = _coordinator(hass, call)
     data = call.data
-    existing = coordinator.data.calendar_exceptions
     try:
         if call.service == SERVICE_DELETE_CALENDAR_EXCEPTION:
             await coordinator.async_delete_calendar_exception(data["exception_id"])
             return
         if call.service == SERVICE_ADD_CALENDAR_EXCEPTION:
-            exception_id = data.get("exception_id") or next(
-                n for n in range(1, 256) if n not in existing
+            await coordinator.async_add_calendar_exception(
+                SpcCalendarException(
+                    exception_id=data.get("exception_id") or 0,
+                    name=data["name"],
+                    start=data["start_date"],
+                    end=data.get("end_date") or data["start_date"],
+                    periods=_exception_periods(data["times"]),
+                    calendars=tuple(data["calendars"]),
+                )
             )
-            exception = SpcCalendarException(
-                exception_id=exception_id,
-                name=data["name"],
-                start=data["start_date"],
-                end=data.get("end_date") or data["start_date"],
-                periods=_exception_periods(data["times"]),
-                calendars=tuple(data["calendars"]),
-            )
-            await coordinator.async_set_calendar_exception(exception, add=True)
             return
-        current = existing.get(data["exception_id"])
-        if current is None:
-            raise ServiceValidationError(
-                f"The panel has no calendar exception {data['exception_id']}"
-            )
-        exception = replace(
-            current,
-            name=data.get("name", current.name),
-            start=data.get("start_date", current.start),
-            end=data.get("end_date", current.end),
-            periods=(
-                _exception_periods(data["times"])
-                if "times" in data
-                else current.periods
-            ),
-            calendars=tuple(data.get("calendars", current.calendars)),
-        )
-        await coordinator.async_set_calendar_exception(exception, add=False)
+        changes: dict[str, Any] = {}
+        if "name" in data:
+            changes["name"] = data["name"]
+        if "start_date" in data:
+            changes["start"] = data["start_date"]
+        if "end_date" in data:
+            changes["end"] = data["end_date"]
+        if "times" in data:
+            changes["periods"] = _exception_periods(data["times"])
+        if "calendars" in data:
+            changes["calendars"] = tuple(data["calendars"])
+        await coordinator.async_edit_calendar_exception(data["exception_id"], changes)
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
     except (FlexCError, FlexMLError) as err:
@@ -718,23 +731,14 @@ async def _async_calendar_exception(hass: HomeAssistant, call: ServiceCall) -> N
 async def _async_set_calendar(hass: HomeAssistant, call: ServiceCall) -> None:
     """Change a calendar's name and/or week types; the rest is kept."""
     coordinator = _coordinator(hass, call)
-    calendar = coordinator.data.calendars.get(call.data["calendar_id"])
-    if calendar is None:
-        raise ServiceValidationError(
-            translation_domain=DOMAIN,
-            translation_key="unknown_calendar",
-            translation_placeholders={"calendar_id": str(call.data["calendar_id"])},
-        )
-    week_types = calendar.week_types
-    if "week_types" in call.data:
-        # Weeks given replace the first weeks; later weeks keep their type.
-        given = call.data["week_types"]
-        week_types = given + week_types[len(given) :]
-    updated = replace(
-        calendar, name=call.data.get("name", calendar.name), week_types=week_types
-    )
     try:
-        await coordinator.async_set_calendar(updated)
+        await coordinator.async_set_calendar(
+            call.data["calendar_id"],
+            name=call.data.get("name"),
+            week_types=call.data.get("week_types"),
+        )
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except (FlexCError, FlexMLError) as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
@@ -746,33 +750,17 @@ async def _async_set_calendar(hass: HomeAssistant, call: ServiceCall) -> None:
 async def _async_set_calendar_week(hass: HomeAssistant, call: ServiceCall) -> None:
     """Change given days of one calendar week type; other days are kept."""
     coordinator = _coordinator(hass, call)
-    calendar = coordinator.data.calendars.get(call.data["calendar_id"])
-    if calendar is None:
-        raise ServiceValidationError(
-            translation_domain=DOMAIN,
-            translation_key="unknown_calendar",
-            translation_placeholders={"calendar_id": str(call.data["calendar_id"])},
-        )
-    days = {
-        day: list(calendar.weeks.get(call.data["week_type"], {}).get(day, []))
+    changes = {
+        day: _periods(call.data[day.lower()], day.lower())
         for day in DAYS
+        if call.data.get(day.lower()) is not None
     }
-    for day in DAYS:
-        value = call.data.get(day.lower())
-        if value is None:
-            continue
-        periods = parse_periods(value)
-        if len(periods) != len(value.split()):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="invalid_calendar_times",
-                translation_placeholders={"day": day.lower(), "value": value},
-            )
-        days[day] = periods
     try:
         await coordinator.async_set_calendar_week(
-            call.data["calendar_id"], call.data["week_type"], days
+            call.data["calendar_id"], call.data["week_type"], changes
         )
+    except RefusedValueError as err:
+        raise _refused_value(err) from err
     except (FlexCError, FlexMLError) as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
@@ -814,6 +802,73 @@ async def _async_engineer(hass: HomeAssistant, call: ServiceCall) -> None:
             translation_key="panel_command_failed",
             translation_placeholders={"service": call.service, "error": str(err)},
         ) from err
+
+
+SET_WIRELESS_ZONE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required("radio_id"): vol.All(cv.string, vol.Match(r"^\d{1,12}$")),
+        # Left out: the detector is no longer linked to any zone.
+        vol.Optional("zone_id"): _ZONE_ID,
+    }
+)
+
+
+async def _async_get_wireless(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    """Every wireless detector with its zone and problems (the Wireless tab)."""
+    from .wireless import wireless_overview
+
+    coordinator = _coordinator(hass, call)
+    overview = wireless_overview(coordinator, dt_util.now())
+    # The zone's status sensor shows open and closed at once; the detector's
+    # own log is read only every few minutes.
+    registry = er.async_get(hass)
+    for item in [*overview["detectors"], *overview["zones_without_detector"]]:
+        item["zone_entity"] = (
+            registry.async_get_entity_id(
+                "sensor",
+                DOMAIN,
+                f"{coordinator.entry.entry_id}_zone_{item['zone_id']}_status",
+            )
+            if item["zone_id"] is not None
+            else None
+        )
+    return overview
+
+
+async def _async_set_wireless_zone(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Link a detector's radio ID to a zone, or unlink it.
+
+    Stored in the options (zone -> radio ID); the integration reloads so the
+    detector's entity takes the zone's name. A zone holds one detector, so a
+    detector already on the zone is unlinked.
+    """
+    coordinator = _coordinator(hass, call)
+    entry = coordinator.entry
+    radio_id: str = call.data["radio_id"]
+    zone_id: int | None = call.data.get("zone_id")
+    if zone_id is not None and zone_id not in coordinator.data.zones:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="unknown_zone",
+            translation_placeholders={"zone_id": str(zone_id)},
+        )
+    links = {
+        str(zone): str(radio)
+        for zone, radio in (entry.options.get(CONF_WIRELESS_RADIO_IDS) or {}).items()
+        if str(radio) != radio_id and str(zone) != str(zone_id)
+    }
+    options = dict(entry.options)
+    if zone_id is not None:
+        links[str(zone_id)] = radio_id
+        chosen = options.get(CONF_WIRELESS_ZONES)
+        if chosen is not None and str(zone_id) not in {str(z) for z in chosen}:
+            # Wireless zones were chosen by hand: this one is wireless too.
+            options[CONF_WIRELESS_ZONES] = [*map(str, chosen), str(zone_id)]
+    options[CONF_WIRELESS_RADIO_IDS] = links
+    hass.config_entries.async_update_entry(entry, options=options)
 
 
 def async_setup_services(hass: HomeAssistant) -> None:
@@ -929,6 +984,27 @@ def async_setup_services(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    async def get_wireless(call: ServiceCall) -> ServiceResponse:
+        return await _async_get_wireless(hass, call)
+
+    async def set_wireless_zone(call: ServiceCall) -> None:
+        await _async_set_wireless_zone(hass, call)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_WIRELESS,
+        get_wireless,
+        schema=PANEL_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_SET_WIRELESS_ZONE,
+        set_wireless_zone,
+        schema=SET_WIRELESS_ZONE_SCHEMA,
+    )
+
     async def user_profile_command(call: ServiceCall) -> None:
         await _async_user_profile_command(hass, call)
 
@@ -978,3 +1054,66 @@ def async_setup_services(hass: HomeAssistant) -> None:
         set_calendar_week,
         schema=SET_CALENDAR_WEEK_SCHEMA,
     )
+
+    # The same actions for the SPC panel without a service call: Home
+    # Assistant records every service call with its data (call_service
+    # events), so PINs, card numbers and the engineer password sent this way
+    # would stay in the database. A websocket command is not recorded.
+    hass.data[_PRIVATE_ACTIONS] = {
+        SERVICE_SET_PIN: (set_pin, SET_PIN_SCHEMA),
+        SERVICE_ENABLE_PIN_MANAGEMENT: (set_pin, ENABLE_PIN_MANAGEMENT_SCHEMA),
+        SERVICE_ADD_USER: (user_command, ADD_USER_SCHEMA),
+        SERVICE_EDIT_USER: (user_command, EDIT_USER_SCHEMA),
+        SERVICE_ENGINEER_LOGIN: (engineer, ENGINEER_LOGIN_SCHEMA),
+    }
+    websocket_api.async_register_command(hass, _ws_private_action)
+
+
+_PRIVATE_ACTIONS = f"{DOMAIN}_private_actions"
+PRIVATE_SERVICES = (
+    SERVICE_SET_PIN,
+    SERVICE_ENABLE_PIN_MANAGEMENT,
+    SERVICE_ADD_USER,
+    SERVICE_EDIT_USER,
+    SERVICE_ENGINEER_LOGIN,
+)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/private_action",
+        vol.Required("service"): vol.In(PRIVATE_SERVICES),
+        vol.Optional("service_data", default={}): dict,
+    }
+)
+@websocket_api.async_response
+async def _ws_private_action(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Run a service with secrets in its data without a service call.
+
+    Admin only, like the services. This integration never logs or returns
+    the data; Home Assistant's own websocket debug logging (off by default)
+    would show the message.
+    """
+    handler, schema = hass.data[_PRIVATE_ACTIONS][msg["service"]]
+    try:
+        data = schema(dict(msg["service_data"]))
+    except vol.Invalid as err:
+        # The message names the field, never its value.
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    call = ServiceCall(
+        hass, DOMAIN, msg["service"], data, context=connection.context(msg)
+    )
+    try:
+        await handler(call)
+    except HomeAssistantError as err:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_HOME_ASSISTANT_ERROR, str(err)
+        )
+        return
+    connection.send_result(msg["id"])

@@ -350,6 +350,29 @@ things, an administrator can build that one thing as an automation, for
 example a button that gives the guest flat a new PIN. A script started by a
 user runs as that user.
 
+**PINs, card numbers and passwords in actions.** Home Assistant keeps every
+action call (service call) in its history database with all its data, so a
+PIN, card number or engineer password given to `set_pin`, `add_user`,
+`edit_user`, `enable_pin_management` or `engineer_login` stays in that
+database and in its backups. The SPC panel in the sidebar sends these
+without an action call, so nothing of it is kept (unless debug logging is
+turned on for Home Assistant's `websocket_api`, which logs every message). In automations and
+scripts, avoid typing PINs into these actions; if you do, they end up in the
+database.
+
+**Changes are always saved, or not at all.** A change the panel holds but
+has not saved makes it restart within about a minute and go back to its
+last saved configuration. So a change is saved whole or not at all. A
+command that never went out, or a step that sets a whole record (a user, a
+profile, a calendar week) whose reply was lost, is sent again in a new
+session. If the connection is lost with steps still unsent, nothing is
+saved and the panel goes back to how it was; if only the reply to the last
+step is lost, the change is saved and reported as "may have been made". Every change starts from what
+the panel has at that moment, not from Home Assistant's copy: the SPC panel
+sends only what you changed (a day, a date, a profile ticked or unticked).
+Setting, unsetting and door commands waiting at that moment go next, right
+after the change is saved.
+
 ### Optional engineer login
 
 The engineer login is used for one thing only: the **Engineer mode control**

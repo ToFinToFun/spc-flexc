@@ -124,43 +124,6 @@ def _hass(coordinator) -> MagicMock:
     return hass
 
 
-@pytest.mark.asyncio
-async def test_set_calendar_week_keeps_days_not_given() -> None:
-    coordinator = MagicMock()
-    coordinator.data = SpcState(calendars=parse_calendar_config(REPLY))
-    coordinator.async_set_calendar_week = AsyncMock()
-    call = MagicMock(
-        data=SET_CALENDAR_WEEK_SCHEMA(
-            {"calendar_id": 2, "week_type": 1, "mon": "07:00;22:00", "wed": ""}
-        ),
-        service="set_calendar_week",
-    )
-    await _async_set_calendar_week(_hass(coordinator), call)
-    _, _, days = coordinator.async_set_calendar_week.await_args.args
-    assert days["MON"] == [CalendarPeriod("07:00", "22:00")]
-    assert days["SUN"] == [CalendarPeriod("06:00", "23:00")]
-    assert days["WED"] == []
-
-
-@pytest.mark.asyncio
-async def test_set_calendar_week_validation() -> None:
-    coordinator = MagicMock()
-    coordinator.data = SpcState(calendars=parse_calendar_config(REPLY))
-    hass = _hass(coordinator)
-    bad_time = MagicMock(
-        data=SET_CALENDAR_WEEK_SCHEMA(
-            {"calendar_id": 2, "week_type": 1, "mon": "7:00-22"}
-        )
-    )
-    with pytest.raises(ServiceValidationError):
-        await _async_set_calendar_week(hass, bad_time)
-    unknown = MagicMock(
-        data=SET_CALENDAR_WEEK_SCHEMA({"calendar_id": 9, "week_type": 1})
-    )
-    with pytest.raises(ServiceValidationError):
-        await _async_set_calendar_week(hass, unknown)
-
-
 def test_edit_calendar_command() -> None:
     from dataclasses import replace
 
@@ -175,26 +138,6 @@ def test_edit_calendar_command() -> None:
         build_edit_calendar_command(replace(calendar, name=""), "u", "p")
 
 
-@pytest.mark.asyncio
-async def test_set_calendar_keeps_weeks_not_given() -> None:
-    from custom_components.spc_flexc.services import (
-        SET_CALENDAR_SCHEMA,
-        _async_set_calendar,
-    )
-
-    coordinator = MagicMock()
-    coordinator.data = SpcState(calendars=parse_calendar_config(REPLY))
-    coordinator.async_set_calendar = AsyncMock()
-    call = MagicMock(
-        data=SET_CALENDAR_SCHEMA({"calendar_id": 2, "week_types": "333"}),
-        service="set_calendar",
-    )
-    await _async_set_calendar(_hass(coordinator), call)
-    updated = coordinator.async_set_calendar.await_args.args[0]
-    assert updated.week_types == "333" + WEEK_TYPES[3:]
-    assert updated.name == "Daytime"
-
-
 def test_non_ascii_names_are_sent_as_character_references() -> None:
     from dataclasses import replace
 
@@ -204,49 +147,6 @@ def test_non_ascii_names_are_sent_as_character_references() -> None:
     command = build_edit_calendar_command(calendar, "u", "p")
     command.encode("ascii")
     assert 'NAME="Barn tilltr&#228;de"' in command
-
-
-@pytest.mark.asyncio
-async def test_set_calendar_sends_the_week_times_back_before_saving() -> None:
-    import asyncio
-    from unittest.mock import AsyncMock, MagicMock
-
-    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
-    from custom_components.spc_flexc.flexc.calendars import (
-        CalendarPeriod,
-        SpcCalendar,
-    )
-
-    coordinator = MagicMock(spec=SpcFlexCCoordinator)
-    coordinator.state = MagicMock()
-    coordinator._client_operation_lock = asyncio.Lock()
-    coordinator.client = MagicMock()
-    coordinator.client.command_username = "u"
-    coordinator.client.command_password = "p"
-    coordinator.client.async_ensure_connected = AsyncMock()
-
-    def reply(command: str) -> str:
-        name = (
-            "EDIT_CALENDAR_WEEK"
-            if "CMD_EDIT_CALENDAR_WEEK" in command
-            else "EDIT_CALENDAR"
-        )
-        return f'<FLEXML_REPLY VER="1.0"><REPLY_{name} RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
-
-    coordinator.client.async_send_flexml = AsyncMock(side_effect=reply)
-    calendar = SpcCalendar(
-        2,
-        "Kids",
-        "1" * 53,
-        weeks={1: {"MON": [CalendarPeriod("06:00", "23:00")]}},
-    )
-    await SpcFlexCCoordinator.async_set_calendar(coordinator, calendar)
-    sent = [c.args[0] for c in coordinator.client.async_send_flexml.call_args_list]
-    assert "<CMD_EDIT_CALENDAR " in sent[0]
-    assert [s.count("<CMD_EDIT_CALENDAR_WEEK ") for s in sent[1:]] == [1, 1, 1]
-    assert 'WEEK="1"' in sent[1] and 'MON="06:00;23:00"' in sent[1]
-    assert 'WEEK="3"' in sent[3] and 'MON=""' in sent[3]
-    coordinator._async_save_config_locked.assert_awaited_once()
 
 
 def test_add_and_delete_calendar_commands() -> None:
@@ -344,3 +244,243 @@ def test_exception_times_replace_week_times() -> None:
         (13, 14, "Kids: Holiday"),
         (6, 23, "Kids"),
     ]
+
+
+# --- Changes start from what the panel has now -------------------------------
+
+OK = '<FLEXML_REPLY VER="1.0"><REPLY_{0} RESULT="0" CMD_RESULT="OK"/></FLEXML_REPLY>'
+
+
+def _panel_coordinator(read_reply=REPLY):
+    """A coordinator whose panel answers GET_CALENDAR_CONFIG with
+    ``read_reply`` and accepts every change; the copy in HA is empty."""
+    import asyncio
+    from types import MethodType
+
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    coordinator = MagicMock(spec=SpcFlexCCoordinator)
+    coordinator.state = SpcState()
+    coordinator._client_operation_lock = asyncio.Lock()
+    coordinator.client = MagicMock()
+    coordinator.client.command_username = "u"
+    coordinator.client.command_password = "p"
+    coordinator.client.async_ensure_connected = AsyncMock()
+    for name in (
+        "_async_read_calendars_now_locked",
+        "_calendar_for_change",
+        "_async_send_calendar_exception_locked",
+        "_async_write_locked",
+        "_week_steps",
+    ):
+        setattr(
+            coordinator,
+            name,
+            MethodType(getattr(SpcFlexCCoordinator, name), coordinator),
+        )
+
+    def reply(command: str) -> str:
+        if "CMD_GET_CALENDAR_CONFIG" in command:
+            if isinstance(read_reply, Exception):
+                raise read_reply
+            return read_reply
+        name = command.split("<CMD_", 1)[1].split(" ", 1)[0].rstrip("/>")
+        return OK.format(name)
+
+    coordinator.client.async_send_flexml = AsyncMock(side_effect=reply)
+    return coordinator
+
+
+def _sent(coordinator) -> list[str]:
+    return [c.args[0] for c in coordinator.client.async_send_flexml.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_set_calendar_week_keeps_the_days_the_panel_has_now() -> None:
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    coordinator = _panel_coordinator()
+    await SpcFlexCCoordinator.async_set_calendar_week(
+        coordinator, 2, 1, {"MON": [CalendarPeriod("07:00", "22:00")], "WED": []}
+    )
+    sent = _sent(coordinator)
+    assert "CMD_GET_CALENDAR_CONFIG" in sent[0]
+    assert 'MON="07:00;22:00"' in sent[1]
+    assert 'SUN="06:00;23:00"' in sent[1]
+    assert 'WED=""' in sent[1]
+    coordinator._async_save_config_locked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_change_is_not_sent_when_the_fresh_read_fails() -> None:
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+    from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
+
+    coordinator = _panel_coordinator(FlexCCommandTimeout("timeout"))
+    coordinator.state.calendars = parse_calendar_config(REPLY)
+    with pytest.raises(FlexCCommandTimeout):
+        await SpcFlexCCoordinator.async_set_calendar_week(
+            coordinator, 2, 1, {"MON": [CalendarPeriod("07:00", "22:00")]}
+        )
+    assert len(_sent(coordinator)) == 1
+    coordinator._async_save_config_locked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unknown_calendar_is_refused_after_the_fresh_read() -> None:
+    from custom_components.spc_flexc.coordinator import (
+        RefusedValueError,
+        SpcFlexCCoordinator,
+    )
+
+    coordinator = _panel_coordinator()
+    with pytest.raises(RefusedValueError):
+        await SpcFlexCCoordinator.async_set_calendar_week(coordinator, 9, 1, {})
+    assert len(_sent(coordinator)) == 1
+
+
+@pytest.mark.asyncio
+async def test_set_calendar_keeps_name_weeks_and_times_from_the_panel() -> None:
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    coordinator = _panel_coordinator()
+    await SpcFlexCCoordinator.async_set_calendar(coordinator, 2, week_types="333")
+    sent = _sent(coordinator)
+    assert "<CMD_EDIT_CALENDAR " in sent[1]
+    assert 'NAME="Daytime"' in sent[1]
+    assert f'WEEK_TYPES="333{WEEK_TYPES[3:]}"' in sent[1]
+    # EDIT_CALENDAR clears the times: all three weeks sent back, as read.
+    assert [s.count("<CMD_EDIT_CALENDAR_WEEK ") for s in sent[2:]] == [1, 1, 1]
+    assert 'WEEK="1"' in sent[2] and 'MON="06:00;23:00"' in sent[2]
+    assert 'WEEK="2"' in sent[3] and 'MON="08:00;09:00"' in sent[3]
+    assert 'WEEK="3"' in sent[4] and 'MON=""' in sent[4]
+    coordinator._async_save_config_locked.assert_awaited_once()
+
+
+def _new_exception():
+    from custom_components.spc_flexc.flexc.calendars import SpcCalendarException
+
+    return SpcCalendarException(
+        exception_id=0,
+        name="New",
+        start=date(2027, 3, 1),
+        end=date(2027, 3, 1),
+        periods=(),
+        calendars=(1,),
+    )
+
+
+@pytest.mark.asyncio
+async def test_new_exception_takes_a_free_id_on_the_panel_now() -> None:
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    # The copy in HA is empty; ID 1 is used on the panel.
+    coordinator = _panel_coordinator(CALEX_REPLY)
+    assert (
+        await SpcFlexCCoordinator.async_add_calendar_exception(
+            coordinator, _new_exception()
+        )
+        == 2
+    )
+    assert '<CMD_ADD_CALEX ID="2"' in _sent(coordinator)[1]
+
+
+@pytest.mark.asyncio
+async def test_no_free_exception_id_is_refused() -> None:
+    from custom_components.spc_flexc.coordinator import (
+        RefusedValueError,
+        SpcFlexCCoordinator,
+    )
+
+    full = REPLY.replace(
+        "</CALENDARS>",
+        "".join(
+            f'<CALENDAR_EXCEPT ID="{n}" GID="0" NAME="X" START="010127" '
+            'END="010127" TIMES="" CALENDARS="0100000000000000" />'
+            for n in range(1, 256)
+        )
+        + "</CALENDARS>",
+    )
+    coordinator = _panel_coordinator(full)
+    with pytest.raises(RefusedValueError) as err:
+        await SpcFlexCCoordinator.async_add_calendar_exception(
+            coordinator, _new_exception()
+        )
+    assert err.value.translation_key == "no_free_calendar_exception"
+    assert len(_sent(coordinator)) == 1
+
+
+@pytest.mark.asyncio
+async def test_edit_exception_keeps_the_fields_the_panel_has_now() -> None:
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    coordinator = _panel_coordinator(CALEX_REPLY)
+    await SpcFlexCCoordinator.async_edit_calendar_exception(
+        coordinator, 1, {"name": "Renamed"}
+    )
+    assert (
+        '<CMD_EDIT_CALEX ID="1" GID="0" NAME="Renamed" START="010127" END="020127" '
+        'TIMES="13:00;14:00" CALENDARS="0D00000000000000" />'
+    ) in _sent(coordinator)[1]
+
+
+@pytest.mark.asyncio
+async def test_set_calendar_week_service_passes_only_the_days_given() -> None:
+    coordinator = MagicMock()
+    coordinator.async_set_calendar_week = AsyncMock()
+    call = MagicMock(
+        data=SET_CALENDAR_WEEK_SCHEMA(
+            {"calendar_id": 2, "week_type": 1, "mon": "07:00;22:00", "wed": ""}
+        ),
+        service="set_calendar_week",
+    )
+    await _async_set_calendar_week(_hass(coordinator), call)
+    _, _, changes = coordinator.async_set_calendar_week.await_args.args
+    assert changes == {"MON": [CalendarPeriod("07:00", "22:00")], "WED": []}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "7:00-22",  # not HH:MM;HH:MM
+        "06:00;2300",  # end mistyped: was saved as "no end"
+        "06:00",  # no end part at all
+        "23:00;06:00",  # overnight: not seen on a panel
+        "06:00;06:00",  # empty period
+        "24:00;--:--",  # start at 24:00
+        "06:00;23:00 25:00;--:--",
+    ],
+)
+@pytest.mark.asyncio
+async def test_set_calendar_week_refuses_mistyped_times(value) -> None:
+    coordinator = MagicMock()
+    coordinator.async_set_calendar_week = AsyncMock()
+    call = MagicMock(
+        data=SET_CALENDAR_WEEK_SCHEMA({"calendar_id": 2, "week_type": 1, "mon": value})
+    )
+    with pytest.raises(ServiceValidationError):
+        await _async_set_calendar_week(_hass(coordinator), call)
+    coordinator.async_set_calendar_week.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "06:00;23:00", "06:00;--:--", "00:00;24:00", "12:00;23:59 05:45;12:00"],
+)
+def test_typed_periods_that_are_accepted(value) -> None:
+    from custom_components.spc_flexc.flexc.calendars import parse_periods_strict
+
+    assert parse_periods_strict(value) == parse_periods(value)
+
+
+@pytest.mark.asyncio
+async def test_unknown_calendar_is_a_validation_error_in_the_service() -> None:
+    from custom_components.spc_flexc.coordinator import RefusedValueError
+
+    coordinator = MagicMock()
+    coordinator.async_set_calendar_week = AsyncMock(
+        side_effect=RefusedValueError("unknown_calendar", {"calendar_id": "9"})
+    )
+    call = MagicMock(data=SET_CALENDAR_WEEK_SCHEMA({"calendar_id": 9, "week_type": 1}))
+    with pytest.raises(ServiceValidationError):
+        await _async_set_calendar_week(_hass(coordinator), call)

@@ -10,6 +10,131 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-23
+
+### Added
+- Wireless tab in the SPC panel (card 1.2.16): every wireless detector with
+  its zone, whether it is open or closed (shown at once, from the zone), when
+  it was last heard, signal, battery and status, the wireless
+  zones without a detector, RF jamming, and a "To fix" list. Administrators
+  link a detector to its zone there; FlexC names a detector only by its
+  radio ID and no command says which zone it is on or what kind it is.
+- Detector discovery: at start and reload (also after installer mode) one
+  `GET_WIRELESS_LOG SENSOR_ID="0"` returns every heard detector, so detectors
+  no longer have to be entered by hand. Falls back to one read per detector
+  if the panel refuses it.
+- Actions `get_wireless` (the tab's data) and `set_wireless_zone` (admin;
+  link or unlink a radio ID, reloads the integration).
+- Repair issues for wireless detectors: not heard (the panel reports the zone
+  missing/offline, or a linked detector was never heard), silent for more than
+  2.5 times the interval it usually reports at (from its own log; 3 hours until
+  that is known), tamper, battery fault, weak signal (0-2 in three reports in a
+  row), and detectors not linked to a zone. They are
+  cleared when the problem is gone, and never stop polling.
+
+### Fixed
+- A section tamper whose restore (`1300`) was missed during an outage is
+  cleared once a section read shows the panel's alarm state back at 0
+  (4 while the tamper alarm is held, until the panel or a keypad restores
+  it); a read overtaken by an event for the section never clears it.
+- The unknown cards list is read as soon as the panel reports an unknown
+  card (event 3014), not up to five minutes later.
+- `assign_unknown_card` names the card by its time to the second,
+  `last_presented_seconds` (now required), copied from the attribute of the
+  same name in the Unknown cards sensor; that card is given
+  wherever it is in the list. A card no longer listed (presented again,
+  gone) is refused and the new list shown, so a card presented meanwhile
+  is never given instead.
+- A zone, area or door renamed on the panel's web page within ten minutes
+  of a change from Home Assistant is read in. The panel's change time is
+  read right before and after our own change, so only that change is
+  taken as ours; a change found during start-up reads everything again
+  once start-up is done.
+- Alarm, zone, door and other live entities show as unavailable once the
+  panel has been disconnected for more than a minute, instead of showing
+  old values as current.
+- A lost reply to setting or unsetting is checked against the panel and
+  reported as what it did (never sent again); a lost reply to a momentary
+  door unlock is reported as unknown, not as done.
+- After a reconnect, an alarm reset at the panel during the outage is no
+  longer shown as still triggered; a reconnect read that fails is not
+  repeated at once in a loop.
+- Arm, disarm and door commands go first between the steps of the panel
+  update, discovery and reconnect reads.
+- Set and unset events are no longer dropped in the repeated hour when
+  daylight saving time ends, or after the panel clock was set back.
+- Events the panel sends twice are handled once, and one event that cannot
+  be handled no longer ends the FlexC session.
+- An area or system alert reply older than a live event no longer
+  overwrites it.
+- Door configurations that could not be read at start-up are tried again
+  every 10 minutes.
+- Command logins with characters outside ASCII work for setting and
+  unsetting too; a host name or an IPv4 address in IPv6 form is accepted as
+  the panel's address.
+- PINs are checked only when the panel permits the check command itself
+  (a `65` answer is otherwise no proof); `assign_unknown_card` refuses when
+  the unknown card list moved since it was shown.
+- Calendar periods keep their real length across daylight saving changes
+  (an end in the hour skipped when the clocks go forward no longer comes
+  before the start), and an end before the start is the next day.
+- The optional configuration reads (panel settings, users, user profiles,
+  calendars) never stop for good after one bad reply, never retry at once,
+  and wait 15 minutes, doubled for every failure in a row (at most a day).
+  After a failed refresh the last values stay, marked `stale` with
+  `last_read`, instead of looking empty. All parts are read in the first
+  update after start-up, then at most one per update. A panel without change
+  times is re-read every 15 minutes, not every update.
+- A failed re-read after our own change (user, PIN, profile, calendar) no
+  longer turns the change into an error.
+- A PIN change is refused (`pin_length_unknown`) when the panel's PIN length
+  could not be read yet, instead of being sent unchecked.
+- Wireless: one unreadable reply no longer switches the wireless logs off
+  until a reload; a detector that keeps failing is skipped for an hour so the
+  others are read; "silent" and "missing" are judged only on a log read after
+  the detector should have reported, and a failed first round no longer calls
+  every detector missing.
+- Calendar, user profile and user list attributes are kept out of the
+  recorder.
+- Calendar and exception-day changes start from the calendars as the panel
+  has them at that moment, never from the copy in Home Assistant (an old
+  copy could undo a change made on the panel). A new exception day takes a
+  free number on the panel; when none is left this is said in words.
+- Mistyped calendar times (for example `06:00-2300`, an end before the
+  start, or a 24:00 start) are refused instead of being saved as a period
+  without an end.
+- Changing only one validity date of a user keeps the other date as the
+  panel has it now.
+- A user, PIN or zone change that was saved but could not be checked
+  afterwards is no longer reported as failed (a retry of a new user would be
+  refused).
+- Changing a zone's type reloads the integration, so the zone shows its new
+  kind.
+- The user and profile forms in the SPC panel always show the current
+  profiles, areas and calendar, so saving a form never removes ones that
+  could not be listed (card 1.2.17).
+- An engineer login is kept while it is not known whether the panel is in
+  engineer mode (for example after a lost reply), so Home Assistant can
+  always take the panel out of it again.
+- Removing the integration deletes the PIN keys, activity and history it
+  kept, and an engineer login held in memory.
+- Unknown card numbers are kept out of the recorder.
+- The SPC panel sends PINs, card numbers and the engineer password without a
+  service call, so they are no longer kept in Home Assistant's database (it
+  records every service call with its data). The README says the same about
+  actions in automations.
+- Configuration changes are saved whole or not at all: a lost reply no
+  longer leaves a half-done change (for example a calendar with its times
+  cleared). Commands that never went out and edits whose reply was lost are
+  sent again in a new session; a lost reply to the last step is saved and
+  reported as "may have been made"; after a failure Home Assistant reads the
+  changed part again.
+- Setting, unsetting and door commands waiting for a configuration change go
+  right after it is saved, before the reads that follow it.
+- `edit_user` takes `add_profiles`/`remove_profiles` and `edit_user_profile`
+  takes `add_areas`/`remove_areas`, which change the lists the panel has at
+  that moment; the SPC panel uses them.
+
 ## [2.0.2] - 2026-12-13
 
 ### Fixed

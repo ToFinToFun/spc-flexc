@@ -15,6 +15,7 @@ const SPC_APP_TABS = [
     ["spc-flexc-zones-card", { compact: true }],
   ] },
   { key: "zones", sv: "Sektioner", en: "Zones", cards: [["spc-flexc-zones-card", { title: " " }]] },
+  { key: "wireless", sv: "Trådlöst", en: "Wireless", cards: [["spc-flexc-wireless-card", {}]], shown: spcHasWireless },
   { key: "users", sv: "Användare", en: "Users", cards: [
     ["spc-flexc-users-card", {}],
     ["spc-flexc-profiles-card", {}],
@@ -100,7 +101,7 @@ class SpcFlexCApp extends HTMLElement {
     this._engineerBusy = true;
     this._renderEngineer();
     try {
-      await this._hass.callService("spc_flexc", service, data);
+      await spcCall(this._hass, service, data);
       return true;
     } catch (err) {
       this._engineerError = String(err?.message || err);
@@ -271,6 +272,7 @@ class SpcFlexCApp extends HTMLElement {
     tabs.className = "tabs";
     const active = this._tab();
     for (const tab of SPC_APP_TABS) {
+      if (tab.shown && !tab.shown(this._hass) && tab.key !== active.key) continue;
       const button = document.createElement("button");
       button.textContent = tab[this._lang] || tab.en;
       button.className = tab.key === active.key ? "on" : "";

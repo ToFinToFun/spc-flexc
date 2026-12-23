@@ -322,7 +322,10 @@ ADMIN_ONLY_SERVICES = {
     },
     "add_user": {"user_id": 95, "name": "Test", "profiles": [6], "pin": "1234"},
     "add_user_profile": {"profile_id": 7, "name": "Test"},
-    "assign_unknown_card": {"user_id": 95},
+    "assign_unknown_card": {
+        "user_id": 95,
+        "last_presented_seconds": "23/12/2026 16:46:19",
+    },
     "delete_calendar": {"calendar_id": 1},
     "delete_calendar_exception": {"exception_id": 1},
     "delete_user": {"user_id": 95},
@@ -342,6 +345,7 @@ ADMIN_ONLY_SERVICES = {
     "set_clock": {},
     "set_engineer_mode": {"enter": True},
     "set_pin": {"user_id": 95, "pin": "1234"},
+    "set_wireless_zone": {"radio_id": "1000001", "zone_id": 31},
 }
 
 
@@ -373,6 +377,7 @@ async def test_configuration_services_are_for_administrators_only(
         "clear_alerts",
         "get_activity",
         "get_log",  # admin only already, see above
+        "get_wireless",
         "get_zone_config",
     }
 
@@ -397,3 +402,16 @@ async def test_configuration_services_run_for_automations_and_admins(
                 blocking=True,
                 context=context,
             )
+
+
+def test_assign_unknown_card_needs_the_time_to_the_second() -> None:
+    import voluptuous as vol
+
+    from custom_components.spc_flexc.services import ASSIGN_UNKNOWN_CARD_SCHEMA
+
+    ok = {"user_id": 95, "last_presented_seconds": "23/12/2026 16:46:19"}
+    ASSIGN_UNKNOWN_CARD_SCHEMA(ok)
+    ASSIGN_UNKNOWN_CARD_SCHEMA({**ok, "last_presented_seconds": "16461923122026"})
+    for bad in ("23/12/2026 16:46", "", "01020323"):
+        with pytest.raises(vol.Invalid):
+            ASSIGN_UNKNOWN_CARD_SCHEMA({**ok, "last_presented_seconds": bad})

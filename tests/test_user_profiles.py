@@ -1,6 +1,7 @@
 """User profiles, user status and unknown cards."""
 
 import asyncio
+from types import MethodType
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -143,6 +144,10 @@ def _coordinator() -> MagicMock:
     coordinator.client.async_ensure_connected = AsyncMock()
     coordinator.state = SpcState()
     coordinator._async_read_user_profiles_locked = AsyncMock()
+    coordinator._async_save_config_locked = AsyncMock()
+    coordinator._async_write_locked = MethodType(
+        SpcFlexCCoordinator._async_write_locked, coordinator
+    )
     return coordinator
 
 
@@ -165,15 +170,18 @@ async def test_edit_profile_reads_record_then_sends_once() -> None:
 
 @pytest.mark.asyncio
 async def test_read_profiles_skips_when_nothing_changed() -> None:
+    from test_optional_reads import bind_optional_reads
+
     coordinator = _coordinator()
     del coordinator._async_read_user_profiles_locked
-    coordinator._user_profiles_unsupported = False
+    bind_optional_reads(coordinator)
     coordinator.client.async_send_flexml = AsyncMock(return_value=PROFILES_REPLY)
     await SpcFlexCCoordinator._async_read_user_profiles_locked(coordinator)
     assert set(coordinator.state.user_profiles) == {1, 3}
-    # Change times unknown (None): the profiles are read again next time.
+    # Change times unknown (None): not read again on every update (only
+    # after OPTIONAL_READ_MAX_AGE, see test_optional_reads).
     await SpcFlexCCoordinator._async_read_user_profiles_locked(coordinator)
-    assert coordinator.client.async_send_flexml.await_count == 2
+    assert coordinator.client.async_send_flexml.await_count == 1
 
 
 def test_profiles_sensor() -> None:
@@ -191,3 +199,24 @@ def test_profiles_sensor() -> None:
     assert first["name"] == "Standard Användare"
     assert first["areas"] == [1, 2, 3]
     assert first["doors"] == {"1": "0", "2": "0", "3": "0"}
+
+
+@pytest.mark.asyncio
+async def test_add_and_remove_areas_change_the_list_on_the_panel_now() -> None:
+    from custom_components.spc_flexc.flexc.profiles import areas_from_mask
+
+    coordinator = _coordinator()
+    record = parse_user_profile_records(PROFILES_REPLY)[0]
+    before = list(areas_from_mask(record.get("AREAS", "0")))
+    coordinator._async_read_user_profile_record_locked = AsyncMock(return_value=record)
+    coordinator.client.async_send_flexml = AsyncMock(
+        return_value=OK.format("EDIT_USER_PROFILE")
+    )
+    await SpcFlexCCoordinator.async_edit_user_profile(
+        coordinator, 1, add_areas=[5], remove_areas=before[:1]
+    )
+    sent = coordinator.client.async_send_flexml.call_args.args[0]
+    from custom_components.spc_flexc.flexc.profiles import mask_from_areas
+
+    expected = [a for a in before if a != before[0]] + [5]
+    assert f'AREAS="{mask_from_areas(expected)}"' in sent

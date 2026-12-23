@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.spc_flexc.flexc.connection import FlexCCommandTimeout
 from custom_components.spc_flexc.models import DoorState, SpcState, ZoneState
@@ -491,6 +492,8 @@ async def test_control_door_recovers_session_but_does_not_retry_transient_action
             "custom_components.spc_flexc.zone_control_coordinator.parse_door_status",
             return_value=[{"DOOR_ID": "1", "STATUS": "1"}],
         ),
+        # Reported as unknown, not as done (the pulse may or may not have run).
+        pytest.raises(HomeAssistantError, match="not known"),
     ):
         await SpcFlexCZoneControlCoordinator.async_control_door(coordinator, 1, 5)
 
@@ -616,3 +619,32 @@ class AsyncMockContextManager:
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         return None
+
+
+@pytest.mark.asyncio
+async def test_failed_door_configuration_is_read_again_later() -> None:
+    import time
+
+    coordinator = MagicMock(spec=SpcFlexCZoneControlCoordinator)
+    coordinator.state = SpcState(doors={1: DoorState(door_id=1, name="Garage")})
+    coordinator._detected_door_ids = {1}
+    coordinator.__dict__["_door_config_tried_at"] = None
+
+    async def read_configs() -> None:
+        coordinator.state.doors[1].granted_time = 3
+
+    coordinator._async_read_door_configs = AsyncMock(side_effect=read_configs)
+    coordinator.async_set_updated_data = MagicMock()
+    retry = SpcFlexCZoneControlCoordinator._async_retry_door_configs
+    # Tried just now: not again yet.
+    coordinator.__dict__["_door_config_tried_at"] = time.monotonic()
+    await retry(coordinator)
+    coordinator._async_read_door_configs.assert_not_awaited()
+    # Ten minutes later: read again, and the new values are shown.
+    coordinator.__dict__["_door_config_tried_at"] = time.monotonic() - 601
+    await retry(coordinator)
+    coordinator._async_read_door_configs.assert_awaited_once()
+    coordinator.async_set_updated_data.assert_called_once()
+    # Nothing missing any more: no reads.
+    await retry(coordinator)
+    coordinator._async_read_door_configs.assert_awaited_once()

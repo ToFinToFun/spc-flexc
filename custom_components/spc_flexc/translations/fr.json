@@ -470,6 +470,9 @@
     "invalid_pin": {
       "message": "Code PIN invalide. Choisissez un autre code."
     },
+    "pin_length_unknown": {
+      "message": "La longueur des codes PIN de la centrale n'a pas pu être lue, le code n'a donc pas été envoyé. Réessayez dans une minute."
+    },
     "pin_length": {
       "message": "La centrale utilise des codes PIN à {length} chiffres. Saisissez un code à {length} chiffres."
     },
@@ -490,6 +493,24 @@
     },
     "current_pin_needed": {
       "message": "Saisissez le code actuel de l'utilisateur {user_id}, ou autorisez d'abord le changement de code sans le code actuel pour cet utilisateur."
+    },
+    "unknown_zone": {
+      "message": "La centrale n'a pas de zone {zone_id}."
+    },
+    "unknown_calendar_exception": {
+      "message": "La centrale n'a pas d'exception de calendrier {exception_id}."
+    },
+    "no_free_calendar_exception": {
+      "message": "La centrale n'a plus de numéro d'exception de calendrier libre (1-255)."
+    },
+    "unsaved_change_pending": {
+      "message": "Une modification interrompue est encore en attente, non enregistrée, dans la centrale, qui revient à sa dernière configuration enregistrée en une minute environ. Réessayez ensuite."
+    },
+    "unknown_cards_changed": {
+      "message": "Les cartes inconnues ont changé depuis leur dernier affichage. Vérifiez à nouveau la liste et choisissez de nouveau la carte."
+    },
+    "unknown_card_time_ambiguous": {
+      "message": "Deux cartes inconnues ont été présentées dans la même seconde et ne peuvent être distinguées. Présentez la carte à nouveau puis choisissez-la."
     }
   },
   "options": {
@@ -705,6 +726,14 @@
         "custodian": {
           "name": "Gardien",
           "description": "Première personne à entrer et dernière à sortir."
+        },
+        "add_profiles": {
+          "name": "Ajouter des profils",
+          "description": "Numéros de profils à ajouter à ceux que l'utilisateur a dans la centrale, p. ex. [3]."
+        },
+        "remove_profiles": {
+          "name": "Retirer des profils",
+          "description": "Numéros de profils à retirer de ceux que l'utilisateur a dans la centrale, p. ex. [2]."
         }
       }
     },
@@ -815,6 +844,14 @@
         "doors": {
           "name": "Portes",
           "description": "Réglages par numéro de porte (voir l'exemple) ; null retire la porte du profil. La signification des valeurs n'est pas encore connue."
+        },
+        "add_areas": {
+          "name": "Ajouter des secteurs",
+          "description": "Numéros de secteurs à ajouter à ceux du profil dans la centrale, p. ex. [3]."
+        },
+        "remove_areas": {
+          "name": "Retirer des secteurs",
+          "description": "Numéros de secteurs à retirer de ceux du profil dans la centrale, p. ex. [2]."
         }
       }
     },
@@ -1087,6 +1124,10 @@
         "card_index": {
           "name": "Badge inconnu",
           "description": "Numéro dans la liste Badges inconnus (1 = le plus récent)."
+        },
+        "last_presented_seconds": {
+          "name": "Heure de la carte",
+          "description": "L'heure de la carte à la seconde, telle que le capteur Cartes inconnues l'affiche (last_presented_seconds, par exemple 23/12/2026 16:46:19). Cette carte est attribuée ; si la centrale ne la liste plus, rien n'est modifié et la nouvelle liste est affichée."
         }
       }
     },
@@ -1191,6 +1232,34 @@
           "description": "Attributs de zone à désactiver."
         }
       }
+    },
+    "get_wireless": {
+      "name": "Lire les détecteurs radio",
+      "description": "Renvoie chaque détecteur radio entendu par la centrale, la zone à laquelle il est associé, sa dernière émission, le signal, la pile et ses problèmes, ainsi que les zones radio sans détecteur.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Centrale",
+          "description": "Centrale SPC FlexC. Nécessaire seulement s'il y en a plusieurs."
+        }
+      }
+    },
+    "set_wireless_zone": {
+      "name": "Associer un détecteur radio à une zone",
+      "description": "Associe l'identifiant radio d'un détecteur à sa zone, pour l'afficher avec le nom de la zone. FlexC n'indique pas la zone d'un détecteur. Laisser la zone vide pour supprimer l'association. L'intégration est rechargée.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Centrale",
+          "description": "Centrale SPC FlexC. Nécessaire seulement s'il y en a plusieurs."
+        },
+        "radio_id": {
+          "name": "Identifiant radio",
+          "description": "L'identifiant radio du détecteur, comme dans le journal radio."
+        },
+        "zone_id": {
+          "name": "Zone",
+          "description": "Numéro de zone. Vide : associé à aucune zone."
+        }
+      }
     }
   },
   "selector": {
@@ -1210,6 +1279,32 @@
   "device": {
     "wireless_receiver": {
       "name": "Récepteur sans fil"
+    }
+  },
+  "issues": {
+    "wireless_missing": {
+      "title": "Détecteur radio non entendu",
+      "description": "La centrale n'entend pas ces détecteurs radio ({count}) : {names}. Vérifiez la pile ou réapprenez le détecteur."
+    },
+    "wireless_silent": {
+      "title": "Détecteur radio silencieux",
+      "description": "Ces détecteurs radio ({count}) n'émettent plus : {names}. Vérifiez la pile."
+    },
+    "wireless_tamper": {
+      "title": "Autoprotection d'un détecteur radio",
+      "description": "Ces détecteurs radio ({count}) signalent une autoprotection : {names}. Le capot n'est probablement pas fermé."
+    },
+    "wireless_battery": {
+      "title": "Pile d'un détecteur radio",
+      "description": "Ces détecteurs radio ({count}) signalent un défaut de pile : {names}."
+    },
+    "wireless_weak": {
+      "title": "Signal faible d'un détecteur radio",
+      "description": "Ces détecteurs radio ({count}) sont à peine reçus : {names}. Un obstacle est possible, ou la pile est faible."
+    },
+    "wireless_unlinked": {
+      "title": "Détecteur radio sans zone",
+      "description": "FlexC n'indique pas la zone d'un détecteur. Choisissez la zone de ces identifiants radio ({count}) dans l'onglet Radio du panneau SPC : {names}."
     }
   }
 }

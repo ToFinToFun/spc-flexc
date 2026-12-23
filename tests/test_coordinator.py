@@ -255,6 +255,25 @@ def test_zone_tamper_reconciles_only_on_complete_normal_status() -> None:
     assert active.event_tamper is True
 
 
+def test_zone_tamper_with_a_missed_restore_cleared_by_a_fresh_normal_read() -> None:
+    """Checked 2026-12-23: alarm state 4 while tampered, 0 once restored."""
+    previous = ZoneState(
+        zone_id=31,
+        event_tamper=True,
+        last_event={"EV_ID": "1200", "ZONE_ID": "31"},
+    )
+    held = ZoneState(zone_id=31, logic_input=3, status=4, proc_state=2, alarm_state=4)
+    assert _reconcile_zone_event_state(held, previous) is False
+    assert held.event_tamper is True
+    normal = ZoneState(zone_id=31, logic_input=0, status=0, proc_state=0, alarm_state=0)
+    # A read the 1200 overtook may show the state from before it.
+    assert _reconcile_zone_event_state(normal, previous, fresh=False) is False
+    assert normal.event_tamper is True
+    normal = ZoneState(zone_id=31, logic_input=0, status=0, proc_state=0, alarm_state=0)
+    assert _reconcile_zone_event_state(normal, previous) is True
+    assert normal.event_tamper is False
+
+
 @pytest.mark.parametrize(
     ("event_id", "expected"),
     [(2100, 1), (2101, 0)],
@@ -566,6 +585,24 @@ async def test_reconnect_reconciliation_publishes_new_generation() -> None:
     assert coordinator._last_reconciled_generation == 3
     coordinator.async_set_updated_data.assert_called_once_with(coordinator.state)
     assert coordinator._reconnect_reconcile_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [FlexMLError("RESULT 54"), KeyError("AREA_ID")])
+async def test_failed_reconciliation_is_not_restarted_at_once(error) -> None:
+    """A failing reconcile waits for the periodic update, no restart loop."""
+    coordinator = _coordinator_stub()
+    coordinator._pending_reconcile_generation = 3
+    coordinator._last_reconciled_generation = 2
+    coordinator._reconnect_reconcile_task = asyncio.current_task()
+    coordinator._async_reconcile_known_state_locked = AsyncMock(side_effect=error)
+    coordinator._handle_session_ready = MagicMock()
+
+    await SpcFlexCCoordinator._async_reconcile_after_reconnect(coordinator)
+
+    coordinator._async_reconcile_known_state_locked.assert_awaited_once_with()
+    assert coordinator._last_reconciled_generation == 3
+    coordinator._handle_session_ready.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1229,6 +1266,34 @@ def test_intrusion_reconnect_same_mode_preserves_alarm(mode: int) -> None:
     assert after_reconnect.triggered_alarm_zones == {5, 6}
 
 
+@pytest.mark.parametrize("field", ["last_unset_time", "last_set_time"])
+def test_intrusion_cleared_when_unset_and_set_again_while_away(field: str) -> None:
+    """Unset and set again while FlexC was down: the alarm was reset."""
+    from datetime import datetime
+
+    from custom_components.spc_flexc.models import AreaState
+
+    earlier = datetime(2026, 12, 22, 10, 0)
+    later = datetime(2026, 12, 22, 10, 5)
+    before = AreaState(
+        area_id=1,
+        mode=3,
+        alarm_event_active=True,
+        active_alarm_zones={5},
+        last_set_time=earlier,
+        last_unset_time=earlier,
+    )
+    after = AreaState(area_id=1, mode=3, last_set_time=earlier, last_unset_time=earlier)
+    setattr(after, field, later)
+    SpcFlexCCoordinator._reconcile_area_intrusion(after, before)
+    assert after.alarm_event_active is False
+    assert after.active_alarm_zones == set()
+    # Same times (nothing happened in between): the alarm is kept.
+    same = AreaState(area_id=1, mode=3, last_set_time=earlier, last_unset_time=earlier)
+    SpcFlexCCoordinator._reconcile_area_intrusion(same, before)
+    assert same.alarm_event_active is True
+
+
 def test_intrusion_reconnect_does_not_transfer_alarm_to_different_mode() -> None:
     """A mode change must not carry a stale intrusion latch into a new session."""
     from custom_components.spc_flexc.models import AreaState
@@ -1406,7 +1471,7 @@ def test_panel_summary_clock_and_change_times() -> None:
     )
 
 
-def test_configuration_change_reloads_unless_it_was_ours() -> None:
+def test_configuration_change_reloads_also_right_after_our_own_save() -> None:
     from datetime import datetime
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -1414,32 +1479,19 @@ def test_configuration_change_reloads_unless_it_was_ours() -> None:
     from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
 
     coordinator = MagicMock(spec=SpcFlexCCoordinator)
-    coordinator.OWN_CHANGE_GRACE = 600.0
     coordinator._discovery_complete = True
     coordinator.hass = MagicMock()
-    coordinator.hass.loop.time.return_value = 1000.0
     coordinator.entry = MagicMock()
     coordinator.activity = MagicMock()
     old, new = datetime(2026, 11, 11, 1), datetime(2026, 11, 11, 2)
     coordinator.state = SimpleNamespace(
         panel=SimpleNamespace(configuration_changed=new)
     )
-    coordinator._last_own_config_change = None
     SpcFlexCCoordinator._check_configuration_change(coordinator, old)
     coordinator.hass.config_entries.async_schedule_reload.assert_called_once()
     coordinator.hass.config_entries.async_schedule_reload.reset_mock()
-    coordinator._last_own_config_change = 900.0
-    SpcFlexCCoordinator._check_configuration_change(coordinator, old)
-    coordinator.hass.config_entries.async_schedule_reload.assert_not_called()
     SpcFlexCCoordinator._check_configuration_change(coordinator, new)
     coordinator.hass.config_entries.async_schedule_reload.assert_not_called()
-    # Our own change is used up: a later change on the web page within the
-    # grace period still reloads.
-    assert coordinator._last_own_config_change is None
-    newer = datetime(2026, 11, 11, 3)
-    coordinator.state.panel.configuration_changed = newer
-    SpcFlexCCoordinator._check_configuration_change(coordinator, new)
-    coordinator.hass.config_entries.async_schedule_reload.assert_called_once()
 
 
 def test_pushed_state_keeps_the_periodic_refresh() -> None:
@@ -1449,6 +1501,7 @@ def test_pushed_state_keeps_the_periodic_refresh() -> None:
     from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
 
     coordinator = MagicMock(spec=SpcFlexCCoordinator)
+    coordinator.client = MagicMock(connected=True)
     data = object()
     SpcFlexCCoordinator.async_set_updated_data(coordinator, data)
     assert coordinator.data is data
@@ -1456,6 +1509,18 @@ def test_pushed_state_keeps_the_periodic_refresh() -> None:
     coordinator.async_update_listeners.assert_called_once()
     coordinator._async_unsub_refresh.assert_not_called()
     coordinator._schedule_refresh.assert_not_called()
+
+
+def test_local_push_while_disconnected_keeps_a_failed_update() -> None:
+    from unittest.mock import MagicMock
+
+    from custom_components.spc_flexc.coordinator import SpcFlexCCoordinator
+
+    coordinator = MagicMock(spec=SpcFlexCCoordinator)
+    coordinator.client = MagicMock(connected=False)
+    coordinator.last_update_success = False
+    SpcFlexCCoordinator.async_set_updated_data(coordinator, object())
+    assert coordinator.last_update_success is False
 
 
 def test_door_sides_come_from_door_config() -> None:
@@ -1707,3 +1772,112 @@ def test_status_panel_unsupported_can_be_cleared() -> None:
     assert coordinator._panel_status_unsupported is True
     coordinator._panel_status_unsupported = False
     assert coordinator._panel_status_unsupported is False
+
+
+def test_mode_event_times_across_clock_steps() -> None:
+    """Earlier panel times are no proof after the clock went back."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("Europe/Stockholm")
+    coordinator = _coordinator_stub()
+    coordinator._clock_set_back = None
+    older = SpcFlexCCoordinator._event_time_is_older
+    # Ordinary day: an earlier time is older.
+    newest = datetime(2026, 12, 22, 10, 0, tzinfo=zone)
+    assert older(coordinator, datetime(2026, 12, 22, 9, 59, tzinfo=zone), newest)
+    assert not older(coordinator, datetime(2026, 12, 22, 10, 1, tzinfo=zone), newest)
+    # The repeated hour when DST ends: 02:10 (second time) after 02:50.
+    newest = datetime(2026, 10, 25, 2, 50, tzinfo=zone)
+    assert not older(coordinator, datetime(2026, 10, 25, 2, 10, tzinfo=zone), newest)
+    # The panel clock set back 90 s a moment ago.
+    coordinator._clock_set_back = (90.0, time.monotonic())
+    newest = datetime(2026, 12, 22, 10, 0, tzinfo=zone)
+    assert not older(coordinator, datetime(2026, 12, 22, 9, 59, tzinfo=zone), newest)
+    assert older(coordinator, datetime(2026, 12, 22, 9, 50, tzinfo=zone), newest)
+    # Long after the step it no longer counts.
+    coordinator._clock_set_back = (90.0, time.monotonic() - 10_000)
+    assert older(coordinator, datetime(2026, 12, 22, 9, 59, tzinfo=zone), newest)
+
+
+def test_area_reply_older_than_a_live_event_is_skipped() -> None:
+    from custom_components.spc_flexc.coordinator import _area_event_during_read
+
+    coordinator = _coordinator_stub()
+    coordinator.__dict__["_area_event_generation"] = {1: 4}
+    before = dict(coordinator.__dict__["_area_event_generation"])
+    assert _area_event_during_read(coordinator, 1, before) is False
+    # A disarm event (3501) is handled while the status read is in flight.
+    coordinator.__dict__["_area_event_generation"][1] = 5
+    assert _area_event_during_read(coordinator, 1, before) is True
+    assert _area_event_during_read(coordinator, 2, before) is False
+
+
+def test_live_entities_unavailable_after_the_panel_was_gone_a_minute() -> None:
+    import time
+    from unittest.mock import MagicMock, patch
+
+    from custom_components.spc_flexc.alarm_control_panel import (
+        SpcAreaAlarmControlPanel,
+    )
+    from custom_components.spc_flexc.flexc.connection import FlexCClient
+
+    client = FlexCClient.__new__(FlexCClient)
+    client.connected = True
+    coordinator = MagicMock()
+    coordinator.data.areas = {1: object()}
+    coordinator.client = client
+    entity = SpcAreaAlarmControlPanel.__new__(SpcAreaAlarmControlPanel)
+    entity.coordinator = coordinator
+    entity.area_id = 1
+    checks = []
+    with patch(
+        "custom_components.spc_flexc.coordinator.async_track_time_interval",
+        side_effect=lambda hass, action, interval: checks.append(action),
+    ):
+        SpcFlexCCoordinator.async_start_live_check(coordinator)
+    check = checks[0]
+    assert entity.available is True
+    # Disconnected (a timeout, the panel reconnects in seconds): still shown.
+    client.connected = False
+    check(None)
+    assert entity.available is True
+    coordinator.async_update_listeners.assert_not_called()
+    # Counted from the disconnect itself, not from a check.
+    client.disconnected_at = time.monotonic() - 61
+    check(None)
+    assert entity.available is False
+    coordinator.async_update_listeners.assert_called_once()
+    # A further "disconnected" does not move the time; a reconnect clears it.
+    client.connected = False
+    assert entity.available is False
+    client.connected = True
+    assert client.disconnected_at is None
+    check(None)
+    assert entity.available is True
+    assert coordinator.async_update_listeners.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_card_event_reads_the_list_at_once() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.spc_flexc.coordinator import _schedule_unknown_cards_read
+
+    coordinator = MagicMock()
+    coordinator.__dict__["_unknown_cards_unsupported"] = False
+    coordinator._client_operation_lock = asyncio.Lock()
+    coordinator.client.async_ensure_connected = AsyncMock()
+    coordinator._async_read_unknown_cards_locked = AsyncMock()
+    tasks = []
+    coordinator.hass.async_create_background_task = lambda coro, name: (
+        tasks.append(asyncio.ensure_future(coro)) or tasks[-1]
+    )
+    _schedule_unknown_cards_read(coordinator)
+    _schedule_unknown_cards_read(coordinator)  # second card during the read
+    while not all(t.done() for t in tasks):
+        await asyncio.gather(*tasks)
+    assert coordinator._async_read_unknown_cards_locked.await_count == 2
+    coordinator._async_read_unknown_cards_locked.assert_awaited_with(force=True)

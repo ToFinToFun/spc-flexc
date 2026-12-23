@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from ..const import DISCOVERY_BATCH_SIZE
 from .connection import FlexCClient
@@ -26,11 +26,18 @@ async def _async_discover_statuses(
     maximum_id: int,
     builder: BatchBuilder,
     parser: BatchParser,
+    between: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, str]]:
-    """Discover configured objects until FlexC reports RESULT=102."""
+    """Discover configured objects until FlexC reports RESULT=102.
+
+    ``between`` runs before every batch after the first (it lets alarm and
+    door commands go first during a long scan).
+    """
     statuses: list[dict[str, str]] = []
 
     for first_id in range(1, maximum_id + 1, DISCOVERY_BATCH_SIZE):
+        if between is not None and first_id > 1:
+            await between()
         last_id = min(first_id + DISCOVERY_BATCH_SIZE - 1, maximum_id)
         object_ids = range(first_id, last_id + 1)
         command = builder(
@@ -51,6 +58,7 @@ async def _async_discover_statuses(
 async def async_discover_areas(
     client: FlexCClient,
     maximum_id: int,
+    between: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, str]]:
     """Discover configured SPC areas."""
     return await _async_discover_statuses(
@@ -58,12 +66,14 @@ async def async_discover_areas(
         maximum_id=maximum_id,
         builder=build_area_status_batch,
         parser=parse_area_status_discovery,
+        between=between,
     )
 
 
 async def async_discover_zones(
     client: FlexCClient,
     maximum_id: int,
+    between: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, str]]:
     """Discover configured SPC zones."""
     return await _async_discover_statuses(
@@ -71,12 +81,14 @@ async def async_discover_zones(
         maximum_id=maximum_id,
         builder=build_zone_status_batch,
         parser=parse_zone_status_discovery,
+        between=between,
     )
 
 
 async def async_discover_doors(
     client: FlexCClient,
     maximum_id: int,
+    between: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, str]]:
     """Discover configured SPC access-control doors."""
     return await _async_discover_statuses(
@@ -84,4 +96,5 @@ async def async_discover_doors(
         maximum_id=maximum_id,
         builder=build_door_status_batch,
         parser=parse_door_status_discovery,
+        between=between,
     )

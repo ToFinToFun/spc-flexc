@@ -3,7 +3,6 @@
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
-from xml.sax.saxutils import quoteattr
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -16,16 +15,22 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .client_lock import priority_lock
 from .const import (
     CONF_COMMAND_PASSWORD,
     CONF_COMMAND_USERNAME,
     DOMAIN,
 )
-from .coordinator import SpcFlexCCoordinator
+from .coordinator import SpcFlexCCoordinator, panel_reachable
 from .entity_ids import with_spc_entity_ids
-from .flexc.connection import FlexCError
+from .flexc.connection import (
+    FlexCCommandTimeout,
+    FlexCConnectionError,
+    FlexCError,
+    FlexCNotSent,
+)
 from .flexc.device import build_panel_device_info
-from .flexc.flexml import FlexMLError, describe_result
+from .flexc.flexml import FlexMLError, _build_command_envelope, describe_result
 
 MODE_LABELS: dict[int, str] = {
     0: "Unset",
@@ -39,6 +44,20 @@ MODE_PARTSET_A = 1
 MODE_PARTSET_B = 2
 MODE_SET = 3
 
+
+def _reply_lost(err: BaseException) -> bool:
+    """A command that went out but whose reply never came: it may have run."""
+    return isinstance(err, FlexCCommandTimeout | FlexCConnectionError) and not (
+        isinstance(err, FlexCNotSent)
+    )
+
+
+async def _async_modes_after_lost_reply(coordinator: Any) -> bool:
+    """Read the panel again after a lost reply; False if that failed too."""
+    await coordinator.async_refresh()
+    return bool(coordinator.last_update_success)
+
+
 REASON_ENGINEER_MODE = "10006"
 ZONE_REASON_BASE = 1000
 
@@ -48,14 +67,9 @@ def _flexml_envelope(
     password: str,
     body: str,
 ) -> str:
-    """Build one authenticated FLEXML command."""
-    return (
-        '<FLEXML_CMD VER="1.0" '
-        f"PANEL_USERNAME={quoteattr(username)} "
-        f"PANEL_PASSWORD={quoteattr(password)}>"
-        f"{body}"
-        "</FLEXML_CMD>"
-    )
+    """Build one authenticated FLEXML command (the shared builder, which
+    sends characters outside ASCII as XML character references)."""
+    return _build_command_envelope(body, username, password)
 
 
 def _reply_is_ok(
@@ -304,6 +318,8 @@ class SpcAreaAlarmControlPanel(
     @property
     def available(self) -> bool:
         """Return whether the last known area exists."""
+        if not panel_reachable(self.coordinator):
+            return False
         return self.area_id in self.coordinator.data.areas
 
     @property
@@ -373,8 +389,9 @@ class SpcAreaAlarmControlPanel(
         username = self.coordinator.entry.data[CONF_COMMAND_USERNAME]
         password = self.coordinator.entry.data[CONF_COMMAND_PASSWORD]
 
+        sending = False
         try:
-            async with self.coordinator._client_operation_lock:
+            async with priority_lock(self.coordinator._client_operation_lock):
                 await self.coordinator.client.async_ensure_connected()
                 await _async_precheck_area_mode(
                     self.coordinator,
@@ -383,6 +400,7 @@ class SpcAreaAlarmControlPanel(
                     username,
                     password,
                 )
+                sending = True
                 await _async_send_area_mode_once(
                     self.coordinator,
                     self.area_id,
@@ -393,7 +411,21 @@ class SpcAreaAlarmControlPanel(
 
             await self.coordinator.async_request_refresh()
         except (FlexCError, FlexMLError) as err:
-            raise HomeAssistantError("SPC communication failed") from err
+            if not (sending and _reply_lost(err)):
+                raise HomeAssistantError("SPC communication failed") from err
+            # Sent, reply lost: report what the panel did, never resend.
+            if await _async_modes_after_lost_reply(self.coordinator):
+                area = self.coordinator.data.areas.get(self.area_id)
+                if area is not None and area.mode == mode:
+                    return
+                raise HomeAssistantError(
+                    "The panel's reply was lost and the area is not in the "
+                    "requested mode; not sent again"
+                ) from err
+            raise HomeAssistantError(
+                "The panel's reply was lost; it is not known whether the area "
+                "changed mode. Not sent again"
+            ) from err
         except ValueError as err:
             raise ServiceValidationError(str(err)) from err
 
@@ -502,6 +534,8 @@ class SpcPanelAlarmControlPanel(
     @property
     def available(self) -> bool:
         """Return whether panel and area data are available."""
+        if not panel_reachable(self.coordinator):
+            return False
         return bool(self.coordinator.data.areas)
 
     @property
@@ -594,7 +628,7 @@ class SpcPanelAlarmControlPanel(
         command_error: FlexCError | FlexMLError | HomeAssistantError | None = None
 
         try:
-            async with self.coordinator._client_operation_lock:
+            async with priority_lock(self.coordinator._client_operation_lock):
                 await self.coordinator.client.async_ensure_connected()
 
                 # Precheck every area before sending the first SET command.
@@ -627,7 +661,20 @@ class SpcPanelAlarmControlPanel(
 
         # Refresh after releasing the FlexC lock. Never resend a SET because
         # refresh failed.
-        await self.coordinator.async_request_refresh()
+        if command_error is not None and _reply_lost(command_error):
+            # The last SET went out but its reply was lost: what the panel
+            # did decides what is reported.
+            if await _async_modes_after_lost_reply(self.coordinator):
+                sent_area_ids = [
+                    area_id
+                    for area_id in area_ids
+                    if (area := self.coordinator.data.areas.get(area_id)) is not None
+                    and area.mode == MODE_SET
+                ]
+                if sent_area_ids == area_ids:
+                    command_error = None
+        else:
+            await self.coordinator.async_request_refresh()
 
         if command_error is not None:
             armed_areas = (
@@ -658,16 +705,18 @@ class SpcPanelAlarmControlPanel(
         username = self.coordinator.entry.data[CONF_COMMAND_USERNAME]
         password = self.coordinator.entry.data[CONF_COMMAND_PASSWORD]
 
-        failed: list[str] = []
+        failed: list[tuple[int, str]] = []
+        lost: list[int] = []
 
         try:
-            async with self.coordinator._client_operation_lock:
+            async with priority_lock(self.coordinator._client_operation_lock):
                 await self.coordinator.client.async_ensure_connected()
 
                 # During global UNSET, failure on one area must not prevent an
                 # attempt on the remaining areas. Each state change is still sent
                 # at most once.
                 for area_id in area_ids:
+                    sending = False
                     try:
                         await _async_precheck_area_mode(
                             self.coordinator,
@@ -676,6 +725,7 @@ class SpcPanelAlarmControlPanel(
                             username,
                             password,
                         )
+                        sending = True
                         await _async_send_area_mode_once(
                             self.coordinator,
                             area_id,
@@ -684,19 +734,33 @@ class SpcPanelAlarmControlPanel(
                             password,
                         )
                     except (FlexCError, FlexMLError, HomeAssistantError) as err:
-                        failed.append(f"{_area_name(self.coordinator, area_id)}: {err}")
+                        failed.append(
+                            (area_id, f"{_area_name(self.coordinator, area_id)}: {err}")
+                        )
+                        if sending and _reply_lost(err):
+                            lost.append(area_id)
 
         except (FlexCError, FlexMLError) as err:
             raise HomeAssistantError("SPC communication failed") from err
 
-        await self.coordinator.async_request_refresh()
+        if lost and await _async_modes_after_lost_reply(self.coordinator):
+            # Replies lost: an area the panel did unset is no failure.
+            done = {
+                area_id
+                for area_id in lost
+                if (area := self.coordinator.data.areas.get(area_id)) is not None
+                and area.mode == MODE_UNSET
+            }
+            failed = [item for item in failed if item[0] not in done]
+        else:
+            await self.coordinator.async_request_refresh()
 
         if failed:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="global_disarm_incomplete",
                 translation_placeholders={
-                    "errors": "; ".join(failed),
+                    "errors": "; ".join(text for _, text in failed),
                 },
             )
 

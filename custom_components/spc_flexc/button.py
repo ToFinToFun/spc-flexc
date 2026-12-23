@@ -8,6 +8,7 @@ from homeassistant.components.button import ButtonEntity, ButtonEntityDescriptio
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .coordinator import panel_reachable
 from .entity_action import async_context_user_name, async_entity_action
 from .entity_ids import with_spc_entity_ids
 from .flexc.device import (
@@ -80,6 +81,8 @@ class SpcZoneRestoreButton(
     @property
     def available(self) -> bool:
         """Return whether SPC currently permits restoring this zone."""
+        if not panel_reachable(self.coordinator):
+            return False
         zone = self.coordinator.data.zones.get(self.zone_id)
         return zone is not None and zone.restore_allowed is True
 
@@ -129,6 +132,8 @@ class SpcDoorActionButton(
         mode, so the page offers the actions by MODE (normal: Block, Unlock,
         Momentary; unlocked: Normal, Block).
         """
+        if not panel_reachable(self.coordinator):
+            return False
         door = self.coordinator.data.doors.get(self.door_id)
         if door is None:
             return False
