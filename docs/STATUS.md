@@ -131,7 +131,7 @@ The one list of what is open; kept up to date. Every function with its
 status is in [CAPABILITIES.md](CAPABILITIES.md).
 
 Open (2026-12-23):
-1. Released as 2.0.3 and installed in Home Assistant via the Marketplace
+1. Released as 2.0.3 (2.0.4 on 2026-12-27: facts-only wireless texts) and installed in Home Assistant via the Marketplace
    (2026-12-23, one restart; no SPC errors, Ethernet counters back).
    Left: a live check at the next unknown card. Not observed: a section
    tamper that waits for a keypad restore (set area, no "Automatisk
