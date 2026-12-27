@@ -10,6 +10,8 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-27
+
 ### Changed
 - Wireless detector repair issues and the Wireless tab (card 1.2.18) state
   only what the panel reports: no guesses or advice ("the cover is probably
