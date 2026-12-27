@@ -199,6 +199,22 @@ def test_a_link_to_a_deleted_zone_counts_as_unlinked() -> None:
     assert detector["problems"] == ["unlinked"]
 
 
+def test_problem_lines_hold_facts_only() -> None:
+    from custom_components.spc_flexc.wireless import wireless_problem_lines
+
+    coordinator = _coordinator(
+        {"36": WINDOW, "39": SMOKE},
+        {WINDOW: _sensor(1, status=1), SMOKE: {"heard": 0}, NEW: _sensor(1)},
+    )
+    lines = wireless_problem_lines(wireless_overview(coordinator, NOW))
+    assert set(lines) == {"missing", "tamper", "unlinked"}
+    (tamper,) = lines["tamper"]
+    assert tamper.startswith(f"- 36 Vardagsrumsfönster · {WINDOW} · ")
+    assert lines["unlinked"][0].startswith(f"- – · {NEW} · ")
+    # Never heard: no time.
+    assert any(line.endswith(" · –") for line in lines["missing"])
+
+
 def test_problem_names_use_the_zone_or_the_radio_id() -> None:
     coordinator = _coordinator(
         {"36": WINDOW, "39": SMOKE},
@@ -237,7 +253,8 @@ async def test_repair_issues_follow_the_problems(hass, monkeypatch) -> None:
     issue = registry.async_get_issue(DOMAIN, "wireless_entry_tamper")
     assert issue.translation_placeholders == {
         "count": "1",
-        "names": "36 Vardagsrumsfönster",
+        "names": f"- 36 Vardagsrumsfönster · {WINDOW} · 9 · "
+        + dt_util.as_local(datetime.fromisoformat(_seen(1))).strftime("%Y-%m-%d %H:%M"),
     }
 
     # The cover is closed, the new detector linked, the smoke detectors back.

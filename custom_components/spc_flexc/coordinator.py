@@ -1261,10 +1261,10 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
             return
         from homeassistant.helpers import issue_registry as ir
 
-        from .wireless import wireless_overview, wireless_problem_names
+        from .wireless import wireless_overview, wireless_problem_lines
 
         try:
-            names = wireless_problem_names(wireless_overview(self, dt_util.now()))
+            names = wireless_problem_lines(wireless_overview(self, dt_util.now()))
         except Exception:  # never let the issues stop polling
             _LOGGER.exception("Could not work out the wireless detector problems")
             return
@@ -1292,7 +1292,7 @@ class SpcFlexCCoordinator(DataUpdateCoordinator[SpcState]):
                 translation_key=f"wireless_{problem}",
                 translation_placeholders={
                     "count": str(len(names[problem])),
-                    "names": ", ".join(names[problem]),
+                    "names": "\n".join(names[problem]),
                 },
             )
 

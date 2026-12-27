@@ -1389,27 +1389,27 @@
   "issues": {
     "wireless_missing": {
       "title": "Wireless detector not heard",
-      "description": "The panel does not hear these wireless detectors ({count}): {names}. Check the battery, or enrol the detector again."
+      "description": "The panel does not hear these wireless detectors ({count}).\n\nSection · radio ID · signal · last heard:\n{names}"
     },
     "wireless_silent": {
       "title": "Wireless detector silent",
-      "description": "These wireless detectors ({count}) have stopped reporting: {names}. Check the battery."
+      "description": "These wireless detectors ({count}) have missed two or more reports in a row (no report for 2.5 times their report interval, at most 3 hours).\n\nSection · radio ID · signal · last heard:\n{names}"
     },
     "wireless_tamper": {
       "title": "Wireless detector tamper",
-      "description": "These wireless detectors ({count}) report tamper: {names}. The cover is probably not closed."
+      "description": "The panel reports tamper for these wireless detectors ({count}).\n\nSection · radio ID · signal · last heard:\n{names}"
     },
     "wireless_battery": {
       "title": "Wireless detector battery",
-      "description": "These wireless detectors ({count}) report a battery fault: {names}."
+      "description": "The panel reports a battery fault for these wireless detectors ({count}).\n\nSection · radio ID · signal · last heard:\n{names}"
     },
     "wireless_weak": {
       "title": "Wireless detector signal weak",
-      "description": "These wireless detectors ({count}) are barely heard: {names}. Something may be in the way, or the battery is low."
+      "description": "The panel reports a weak signal for these wireless detectors ({count}).\n\nSection · radio ID · signal · last heard:\n{names}"
     },
     "wireless_unlinked": {
       "title": "Wireless detector not linked to a zone",
-      "description": "FlexC does not say which zone a detector is on. Choose the zone for these radio IDs ({count}) in the Wireless tab of the SPC panel: {names}."
+      "description": "FlexC does not say which zone a detector is on. Choose the zone for these detectors ({count}) in the Wireless tab of the SPC panel.\n\nSection · radio ID · signal · last heard:\n{names}"
     }
   }
 }

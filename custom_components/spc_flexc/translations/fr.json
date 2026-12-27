@@ -1284,27 +1284,27 @@
   "issues": {
     "wireless_missing": {
       "title": "Détecteur radio non entendu",
-      "description": "La centrale n'entend pas ces détecteurs radio ({count}) : {names}. Vérifiez la pile ou réapprenez le détecteur."
+      "description": "La centrale n'entend pas ces détecteurs radio ({count}).\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     },
     "wireless_silent": {
       "title": "Détecteur radio silencieux",
-      "description": "Ces détecteurs radio ({count}) n'émettent plus : {names}. Vérifiez la pile."
+      "description": "Ces détecteurs radio ({count}) ont manqué au moins deux rapports de suite (aucun rapport pendant 2,5 fois leur intervalle de rapport, 3 heures au plus).\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     },
     "wireless_tamper": {
       "title": "Autoprotection d'un détecteur radio",
-      "description": "Ces détecteurs radio ({count}) signalent une autoprotection : {names}. Le capot n'est probablement pas fermé."
+      "description": "La centrale signale une autoprotection pour ces détecteurs radio ({count}).\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     },
     "wireless_battery": {
       "title": "Pile d'un détecteur radio",
-      "description": "Ces détecteurs radio ({count}) signalent un défaut de pile : {names}."
+      "description": "La centrale signale un défaut de pile pour ces détecteurs radio ({count}).\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     },
     "wireless_weak": {
       "title": "Signal faible d'un détecteur radio",
-      "description": "Ces détecteurs radio ({count}) sont à peine reçus : {names}. Un obstacle est possible, ou la pile est faible."
+      "description": "La centrale signale un signal faible pour ces détecteurs radio ({count}).\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     },
     "wireless_unlinked": {
       "title": "Détecteur radio sans zone",
-      "description": "FlexC n'indique pas la zone d'un détecteur. Choisissez la zone de ces identifiants radio ({count}) dans l'onglet Radio du panneau SPC : {names}."
+      "description": "FlexC n'indique pas la zone d'un détecteur. Choisissez la zone de ces détecteurs ({count}) dans l'onglet Radio du panneau SPC.\n\nZone · identifiant radio · signal · dernière réception :\n{names}"
     }
   }
 }

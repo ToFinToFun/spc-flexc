@@ -10,6 +10,12 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+### Changed
+- Wireless detector repair issues and the Wireless tab (card 1.2.18) state
+  only what the panel reports: no guesses or advice ("the cover is probably
+  not closed", "check the battery", "something may be in the way"). Each
+  issue lists the detectors as section · radio ID · signal · last heard.
+
 ## [2.0.3] - 2026-12-23
 
 ### Added

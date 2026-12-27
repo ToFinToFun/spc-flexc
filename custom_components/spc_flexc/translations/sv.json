@@ -1389,27 +1389,27 @@
   "issues": {
     "wireless_missing": {
       "title": "Trådlös givare hörs inte",
-      "description": "Centralen hör inte de här trådlösa givarna ({count}): {names}. Kontrollera batteriet eller lär in givaren på nytt."
+      "description": "Centralen hör inte de här trådlösa givarna ({count}).\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     },
     "wireless_silent": {
       "title": "Trådlös givare tyst",
-      "description": "De här trådlösa givarna ({count}) har slutat höra av sig: {names}. Kontrollera batteriet."
+      "description": "De här trådlösa givarna ({count}) har missat två eller fler rapporter i rad (ingen rapport på 2,5 gånger sitt rapportintervall, högst 3 timmar).\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     },
     "wireless_tamper": {
       "title": "Sabotage på trådlös givare",
-      "description": "De här trådlösa givarna ({count}) rapporterar sabotage: {names}. Locket sitter troligen inte i."
+      "description": "Centralen rapporterar sabotage för de här trådlösa givarna ({count}).\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     },
     "wireless_battery": {
       "title": "Batteri i trådlös givare",
-      "description": "De här trådlösa givarna ({count}) rapporterar batterifel: {names}."
+      "description": "Centralen rapporterar batterifel för de här trådlösa givarna ({count}).\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     },
     "wireless_weak": {
       "title": "Svag signal från trådlös givare",
-      "description": "De här trådlösa givarna ({count}) hörs knappt: {names}. Något kan stå i vägen, eller så är batteriet svagt."
+      "description": "Centralen rapporterar svag signal för de här trådlösa givarna ({count}).\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     },
     "wireless_unlinked": {
       "title": "Trådlös givare utan sektion",
-      "description": "FlexC säger inte vilken sektion en givare sitter på. Välj sektion för de här radio-ID:na ({count}) under fliken Trådlöst i SPC-panelen: {names}."
+      "description": "FlexC säger inte vilken sektion en givare sitter på. Välj sektion för de här givarna ({count}) under fliken Trådlöst i SPC-panelen.\n\nSektion · radio-ID · signal · senast hörd:\n{names}"
     }
   }
 }

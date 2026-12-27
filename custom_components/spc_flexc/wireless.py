@@ -14,6 +14,8 @@ from datetime import datetime
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.util import dt as dt_util
+
 from .const import (
     CONF_WIRELESS_RADIO_IDS,
     WIRELESS_LOG_INTERVAL,
@@ -241,6 +243,42 @@ def wireless_overview(
             for z, zone in sorted(data.zones.items())
         ],
     }
+
+
+def _local_minute(value: Any) -> str:
+    if not value:
+        return "–"
+    try:
+        when = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return "–"
+    return dt_util.as_local(when).strftime("%Y-%m-%d %H:%M")
+
+
+def wireless_problem_lines(overview: dict[str, Any]) -> dict[str, list[str]]:
+    """Problem -> one line per detector or zone, facts only: section, radio
+    ID, signal and when it was last heard (local time), "–" where unknown.
+    The column names are in the translated issue text."""
+    result: dict[str, list[str]] = {problem: [] for problem in PROBLEMS}
+    for item in [*overview["detectors"], *overview["zones_without_detector"]]:
+        if item.get("zone_id") is None:
+            zone = "–"
+        elif item.get("zone_name"):
+            zone = f"{item['zone_id']} {item['zone_name']}"
+        else:
+            zone = str(item["zone_id"])
+        signal = item.get("signal")
+        line = " · ".join(
+            [
+                zone,
+                str(item.get("radio_id") or "–"),
+                str(signal) if signal is not None else "–",
+                _local_minute(item.get("last_seen")),
+            ]
+        )
+        for problem in item["problems"]:
+            result[problem].append(f"- {line}")
+    return {problem: lines for problem, lines in result.items() if lines}
 
 
 def wireless_problem_names(overview: dict[str, Any]) -> dict[str, list[str]]:
