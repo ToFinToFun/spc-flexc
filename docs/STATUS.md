@@ -141,6 +141,13 @@ Open (2026-12-23):
    opt-in, calendar platform only with the option, back-off after lost
    connections, stale vs fresh, DST). Waiting for the maintainer's bench
    tests; we offered to go through his hardware list side by side.
+5. Alarm not shown (2026-12-28, apartment door, area 2 set): the panel sent
+   only 3512 "Entry timeout" (logged as "Larm: TIMEOUT FÖR INPASSERINGSTID"),
+   no 1000/1001, to both receivers (sequence 2902-2910 complete). Fixed in
+   main (598e689): 3512 triggers the area. Left: release; check in the web
+   page whether the event profile reports "Intruder Alarms" (if off, that
+   is why no 1000/1001 came, also to ATS 1); tell upstream (same code there).
+   Home Assistant had no notification on SPC alarms at all (homelab side).
 4. Wireless: told the maintainer in #41 (discussioncomment-20671057) that a
    first version is running here; the write-up (local/upstream-drafts)
    is posted when he asks.
