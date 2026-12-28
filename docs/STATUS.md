@@ -144,9 +144,11 @@ Open (2026-12-23):
 5. Alarm not shown (2026-12-28, apartment door, area 2 set): the panel sent
    only 3512 "Entry timeout" (logged as "Larm: TIMEOUT FÖR INPASSERINGSTID"),
    no 1000/1001, to both receivers (sequence 2902-2910 complete). Fixed in
-   main (598e689): 3512 triggers the area. Left: release; check in the web
-   page whether the event profile reports "Intruder Alarms" (if off, that
-   is why no 1000/1001 came, also to ATS 1); tell upstream (same code there).
+   main (598e689): 3512 triggers the area. Event profiles checked
+   (2026-12-28, installer mode with OK): ATS 2 Home Assistant uses "SPC Bridge
+   Events" (every group, all areas, no exceptions), ATS 1 SPC Connect "Default
+   Events [SPC Connect]" (Intruder Alarms on), so the panel did not generate
+   1000/1001 at all. Left: release; upstream draft ready (not posted).
    Home Assistant had no notification on SPC alarms at all (homelab side).
 6. Apartment (door 2, sections 29 door and 17 window) is in area 2 Garaget,
    so the guests' PIN is refused while the garage is set and opening the door

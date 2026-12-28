@@ -824,7 +824,7 @@ baseline.
 | `EV_ID` | Meaning | Status |
 | --- | --- | --- |
 | 1000, 1001 | Intrusion alarm (1001 is also sent for a zone confirmed in alarm after entry delay) | Code only |
-| 3512 | Entry timeout: the area alarm when the entry time runs out (`AREA_ID`, `ZONE_ID`). The panel logs it as "Larm: TIMEOUT FÖR INPASSERINGSTID Sektion …, Område …"; the area is in alarm until unset (3501) | Checked on panel (2026-12-28): the only alarm event sent to both receivers, no 1000/1001 |
+| 3512 | Entry timeout: the area alarm when the entry time runs out (`AREA_ID`, `ZONE_ID`). The panel logs it as "Larm: TIMEOUT FÖR INPASSERINGSTID Sektion …, Område …"; the area is in alarm until unset (3501) | Checked on panel (2026-12-28): the only alarm event sent to both receivers, no 1000/1001, although both event profiles report Intruder Alarms (all areas, no exceptions) |
 | 3501 | Area unset | Seen on panel (CHANGELOG) |
 | 3502 | Area Part Set A | Seen on panel |
 | 3503 | Area Part Set B | Code only |
