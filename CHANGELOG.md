@@ -10,6 +10,13 @@ v1.1.5-beta.17. For the history before that, see the
 
 ## [Unreleased]
 
+### Fixed
+- An alarm after the entry time ran out did not show: the area stayed armed
+  in Home Assistant. The panel sends it as 3512 "Entry timeout" (its log:
+  "Larm: TIMEOUT FÖR INPASSERINGSTID Sektion 29 …, Område 2"), and on an
+  SPC4300 that was the only alarm event sent, with no 1000/1001. 3512 now puts
+  the area in triggered, with the section in `alarm_zones`, until it is unset.
+
 ## [2.0.4] - 2026-12-27
 
 ### Changed

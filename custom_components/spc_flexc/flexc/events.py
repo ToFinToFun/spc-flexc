@@ -329,12 +329,21 @@ def apply_area_intrusion_event(
     try:
         event_id = int(str(event.get("EV_ID")))
         area_id = int(str(event.get("AREA_ID")))
-        zone_id = int(str(event.get("ZONE_ID")))
     except (TypeError, ValueError):
         return False
+    try:
+        zone_id: int | None = int(str(event.get("ZONE_ID")))
+    except (TypeError, ValueError):
+        zone_id = None
+    if zone_id is None and event_id != 3512:
+        return False
     # 1001 is also emitted for a zone confirmed in alarm after entry delay.
+    # 3512 "Entry timeout" is the panel's own alarm when the entry time runs
+    # out: its log says "Larm: TIMEOUT FÖR INPASSERINGSTID Sektion 29 ...,
+    # Område 2", and on an SPC4300 (2026-12-28) it was the only alarm event
+    # sent to the receivers (no 1000/1001). It carries AREA_ID and ZONE_ID.
     # Keep zone restores distinct from the alarm acknowledgement.
-    if event_id not in (1000, 1001, 1100):
+    if event_id not in (1000, 1001, 1100, 3512):
         return False
     area = areas.get(area_id)
     if area is None:
@@ -344,11 +353,17 @@ def apply_area_intrusion_event(
         set(area.active_alarm_zones),
         set(area.triggered_alarm_zones),
     )
-    if event_id in (1000, 1001) and area.mode in (1, 2, 3):
+    if event_id in (1000, 1001) and area.mode in (1, 2, 3) and zone_id is not None:
         area.active_alarm_zones.add(zone_id)
         area.triggered_alarm_zones.add(zone_id)
         area.alarm_event_active = True
-    elif event_id == 1100:
+    elif event_id == 3512 and area.mode in (1, 2, 3):
+        # The zone may already be closed; it is the alarm's first zone, kept
+        # until the area is unset, but not an active zone input.
+        if zone_id is not None:
+            area.triggered_alarm_zones.add(zone_id)
+        area.alarm_event_active = True
+    elif event_id == 1100 and zone_id is not None:
         area.active_alarm_zones.discard(zone_id)
         # A zone restore does not acknowledge or silence an active alarm.
     return previous != (

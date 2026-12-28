@@ -430,8 +430,9 @@ def test_confirmed_entry_zone_intrusion_is_tracked_with_other_zones() -> None:
     event = lambda ev, zone: {"EV_ID": str(ev), "AREA_ID": "1", "ZONE_ID": str(zone)}
 
     assert apply_area_intrusion_event(areas, event(1000, 1))
-    assert not apply_area_intrusion_event(areas, event(3512, 2))
-    assert area.triggered_alarm_zones == {1}
+    # Entry timeout is the area alarm (the panel logs it as "Larm:").
+    assert apply_area_intrusion_event(areas, event(3512, 2))
+    assert area.triggered_alarm_zones == {1, 2}
     assert apply_area_intrusion_event(areas, event(1001, 2))
     assert apply_area_intrusion_event(areas, event(1000, 3))
     assert area.active_alarm_zones == {1, 2, 3}
@@ -508,3 +509,31 @@ def test_zone_type_event_families(
         )
         assert getattr(zone, field) is expected
     assert zone.logic_input == 1
+
+
+def test_entry_timeout_is_the_area_alarm() -> None:
+    """3512 was the only alarm event sent for an entry-delay alarm (no 1001)."""
+    from custom_components.spc_flexc.flexc.events import apply_area_intrusion_event
+
+    area = AreaState(area_id=2, mode=3)
+    areas = {2: area}
+    # The entry timer starting is not an alarm.
+    assert not apply_area_intrusion_event(
+        areas, {"EV_ID": "3524", "AREA_ID": "2", "ZONE_ID": "29"}
+    )
+    assert area.alarm_event_active is False
+    assert apply_area_intrusion_event(
+        areas, {"EV_ID": "3512", "AREA_ID": "2", "ZONE_ID": "29"}
+    )
+    assert area.alarm_event_active is True
+    assert area.triggered_alarm_zones == {29}
+    assert area.active_alarm_zones == set()
+    # Without a zone the area is still in alarm.
+    other = AreaState(area_id=1, mode=3)
+    assert apply_area_intrusion_event({1: other}, {"EV_ID": "3512", "AREA_ID": "1"})
+    assert other.alarm_event_active is True
+    # An unset area does not go into alarm.
+    unset = AreaState(area_id=3, mode=0)
+    assert not apply_area_intrusion_event(
+        {3: unset}, {"EV_ID": "3512", "AREA_ID": "3", "ZONE_ID": "1"}
+    )
