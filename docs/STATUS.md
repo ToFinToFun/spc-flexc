@@ -148,6 +148,18 @@ Open (2026-12-23):
    page whether the event profile reports "Intruder Alarms" (if off, that
    is why no 1000/1001 came, also to ATS 1); tell upstream (same code there).
    Home Assistant had no notification on SPC alarms at all (homelab side).
+6. Apartment (door 2, sections 29 door and 17 window) is in area 2 Garaget,
+   so the guests' PIN is refused while the garage is set and opening the door
+   starts the garage's entry timer. All 4 areas are used. Plan, when no guests
+   and with Jerry's OK, nothing changed yet: read door 2 and sections 29/17
+   again; tick "Förbikoppla larm" (ATTRIB 0x02000000, pass while area set) on
+   door 2 (engineer web login, no installer mode needed per the door notes);
+   find a section type for 29/17 that still reports open/closed but raises no
+   intrusion alarm (test it, record the result). The apartment's "alarm" is
+   then Home Assistant's: notice when its door/window opens while it is Ledig
+   (automation lagenhet_oppet_nar_tom exists). Upstream draft for 3512:
+   local/upstream-drafts/issue-entry-timeout-alarm.md (needs the event
+   profile check first).
 4. Wireless: told the maintainer in #41 (discussioncomment-20671057) that a
    first version is running here; the write-up (local/upstream-drafts)
    is posted when he asks.
